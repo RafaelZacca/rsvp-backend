@@ -5,7 +5,6 @@ export const userTypeDefs = gql`
     id: ID!
     username: String!
     email: String
-    password: String
     external_id: String
   }
 
@@ -14,14 +13,8 @@ export const userTypeDefs = gql`
   }
 
   type Mutation {
-    createUser(username: String!, email: String, password: String, external_id: String): User!
-    updateUser(
-      id: ID!
-      username: String
-      email: String
-      password: String
-      external_id: String
-    ): User
+    createUser(username: String!, email: String, external_id: String): User!
+    updateUser(id: ID!, username: String, email: String, external_id: String): User
     deleteUser(id: ID!): User
   }
 `;
