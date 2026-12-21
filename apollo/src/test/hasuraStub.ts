@@ -21,7 +21,16 @@ export const startHasuraStub = async (): Promise<HasuraStub> => {
     let raw = '';
     req.on('data', (chunk) => (raw += chunk));
     req.on('end', () => {
-      const body = JSON.parse(raw) as HasuraRequest;
+      let body: HasuraRequest;
+      try {
+        body = JSON.parse(raw) as HasuraRequest;
+      } catch {
+        // Answer like a GraphQL server would, so the calling test fails on its assertions
+        // instead of the stub throwing and taking down the test process.
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ errors: [{ message: 'hasuraStub: request body is not JSON' }] }));
+        return;
+      }
       requests.push(body);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(responder(body)));

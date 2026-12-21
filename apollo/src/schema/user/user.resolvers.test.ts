@@ -49,7 +49,11 @@ describe('user resolvers never read or write password', () => {
     assert.ok(!('password' in request.variables!));
   });
 
-  test('updateUser does not put password in _set (AC6, AC7)', async () => {
+  // Regression check for AC7: _set carries exactly the fields that were passed. AC6 (password
+  // rejected) is guarded by the schema, see 'passing password to updateUser fails validation (AC6)'
+  // in user.typeDefs.test.ts. The resolver forwards whatever arguments reach it, so this test cannot
+  // tell the fixed code from the unfixed code on its own.
+  test('updateUser sends only the given fields in _set (AC7 regression)', async () => {
     const row = { id: 'u3', username: 'carol', email: null, external_id: null };
     hasura.respond(() => ({ data: { update_users_by_pk: row } }));
 
