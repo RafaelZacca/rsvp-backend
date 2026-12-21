@@ -48,6 +48,8 @@ services:
     build: ./apollo
     container_name: rsvp_apollo
     restart: always
+    # tini as PID 1: forwards stop signals to node and reaps zombies
+    init: true
     ports:
       - "4000:4000"
     environment:
