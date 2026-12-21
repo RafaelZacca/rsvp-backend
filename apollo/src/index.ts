@@ -1,11 +1,18 @@
 import express from 'express';
 import { ApolloServer } from 'apollo-server-express';
+import {
+  ApolloServerPluginLandingPageDisabled,
+  ApolloServerPluginLandingPageLocalDefault,
+} from 'apollo-server-core';
 import { typeDefs, resolvers } from './schema';
 import dotenv from 'dotenv';
 import authRouter from './auth';
 import jwt from 'jsonwebtoken';
+import { getApolloConfig } from './config';
 
 dotenv.config();
+
+const apolloConfig = getApolloConfig();
 
 const app = express();
 app.use(authRouter);
@@ -13,6 +20,12 @@ app.use(authRouter);
 const server = new ApolloServer({
   typeDefs,
   resolvers,
+  introspection: apolloConfig.introspection,
+  plugins: [
+    apolloConfig.landingPage
+      ? ApolloServerPluginLandingPageLocalDefault()
+      : ApolloServerPluginLandingPageDisabled(),
+  ],
   context: ({ req }) => {
     const auth = req.headers.authorization || '';
     const token = auth.replace('Bearer ', '');
