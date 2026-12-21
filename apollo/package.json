@@ -7,12 +7,12 @@
     "format": "prettier --write 'src/**/*.{ts,tsx,json,md}'",
     "start": "ts-node src/index.ts",
     "build": "tsc",
-    "compose:up": "docker-compose up -d",
-    "compose:down": "docker-compose down",
-    "compose:logs": "docker-compose logs -f --tail=100",
-    "compose:reset": "docker-compose down -v && docker-compose up -d",
-    "hasura:console": "hasura console",
-    "hasura:migrate": "hasura migrate apply && hasura metadata apply"
+    "compose:up": "docker compose -f ../docker-compose.yml up -d --build",
+    "compose:down": "docker compose -f ../docker-compose.yml down",
+    "compose:logs": "docker compose -f ../docker-compose.yml logs -f --tail=100",
+    "compose:reset": "docker compose -f ../docker-compose.yml down -v && docker compose -f ../docker-compose.yml up -d --build",
+    "hasura:console": "hasura console --project ../hasura --envfile ../.env",
+    "hasura:migrate": "hasura migrate apply --all-databases --project ../hasura --envfile ../.env && hasura metadata apply --project ../hasura --envfile ../.env"
   },
   "keywords": [],
   "author": "",
