@@ -13,91 +13,109 @@ A GraphQL backend built with:
 rsvp-backend/
 ├── apollo/
 │   ├── src/                   # Apollo server source code
+│   ├── Dockerfile             # Multi-stage image (tsc build, then node dist/index.js)
 │   ├── package.json           # Local scripts + dependencies
-│   └── .env                   # Local environment variables
+│   └── .env.example           # Host-mode env (only when running Apollo outside Docker)
 ├── hasura/
-│   ├── migrations/            # Hasura migrations
-│   └── metadata/              # Hasura metadata
-├── docker-compose.yml         # Infrastructure (Postgres + Hasura)
-├── .env                       # Root env shared across services
+│   ├── migrations/            # Hasura migrations (applied automatically on start)
+│   └── metadata/              # Hasura metadata (applied automatically on start)
+├── docker-compose.yml         # Postgres + Hasura + Apollo
+├── .env.example               # Root env for docker compose (copy to .env)
+├── .nvmrc                     # Node version for host-mode development (nvm)
 └── README.md
 ```
 
 ## 🚀 Getting Started
 
+You need Docker with Compose v2 (Docker Desktop, or Colima with the `docker` CLI). Node is not required to run the stack.
+
 ### 1. Clone the repository and navigate into the project folder
 
 ```bash
+git clone <repo-url> rsvp-backend
 cd rsvp-backend
 ```
 
-### 2. Configure environment variables
-
-#### `.env` (root level)
-
-```env
-POSTGRES_USER=POSTGRES_USER=your-postgres-user
-POSTGRES_PASSWORD=your-postgres-password
-POSTGRES_DB=rsvp
-
-HASURA_GRAPHQL_ADMIN_SECRET=your-hasura-graphql-admin-seret
-HASURA_GRAPHQL_JWT_SECRET={"type":"HS256", "key":"you-32-char-secret"}
-```
-
-#### `apollo/.env` (inside `apollo` folder)
-
-```env
-HASURA_GRAPHQL_ENDPOINT=http://localhost:8080/v1/graphql
-HASURA_GRAPHQL_ADMIN_SECRET=your-hasura-graphql-admin-seret
-JWT_SECRET=supersecretjwtkeythatishardtoguess123456
-
-MICROSOFT_CLIENT_ID=your-client-id
-MICROSOFT_CLIENT_SECRET=your-client-secret
-MICROSOFT_REDIRECT_URI=http://localhost:4000/auth/microsoft/callback
-```
-
-### 3. Start infrastructure (Postgres + Hasura)
+### 2. Create the environment file
 
 ```bash
-npm run dev:up
+cp .env.example .env
 ```
 
-This will:
-- Run PostgreSQL on port `15432`
-- Run Hasura on `http://localhost:8080`
+The defaults are for local development only and work as they are. The Microsoft OAuth values are only needed for the `/auth/microsoft` login flow (see below).
 
-### 4. Run Apollo Server locally
-
-In a separate terminal:
+### 3. Start the whole stack
 
 ```bash
+docker compose up -d
+docker compose ps
+```
+
+Run `docker compose ps` until `postgres`, `hasura` and `apollo` all show `(healthy)`. The first run pulls and builds images, so it takes longer. The services start in order: Hasura waits for a healthy Postgres, and Apollo waits for a healthy Hasura. Hasura applies the migrations and metadata in `hasura/` on every start, so no Hasura CLI step is needed.
+
+| Service  | URL                                        | Notes                                              |
+|----------|--------------------------------------------|----------------------------------------------------|
+| Postgres | `localhost:15432`                          | User, password and database from `.env`            |
+| Hasura   | `http://localhost:8080`                    | Console and API; admin secret is `HASURA_GRAPHQL_ADMIN_SECRET` in `.env` |
+| Apollo   | `http://localhost:4000/graphql`            | Public GraphQL API; health at `/.well-known/apollo/server-health` |
+
+Postgres and Hasura are published on `127.0.0.1` only, because `.env.example` ships well-known local credentials and the Hasura admin API is protected only by that secret. They are not reachable from other machines on your network. Apollo is published on all interfaces.
+
+The Apollo image runs with `NODE_ENV=production`, which turns introspection and the Apollo landing page off by default. `docker-compose.yml` turns them back on for this local stack with `APOLLO_INTROSPECTION=true` and `APOLLO_LANDING_PAGE=true`.
+
+### 4. Stop or reset
+
+```bash
+docker compose down                          # stop; data in the pgdata volume is kept
+docker compose down -v && docker compose up -d   # wipe the database and start fresh
+```
+
+### 5. Run Apollo on the host (optional, for development)
+
+Keep Postgres and Hasura in Docker and run Apollo with Node from [nvm](https://github.com/nvm-sh/nvm):
+
+```bash
+docker compose stop apollo
 cd apollo
-npm install
-npm run start
+nvm use                  # reads ../.nvmrc (Node 24); run `nvm install` first if needed
+cp .env.example .env     # points at http://localhost:8080/v1/graphql
+npm ci
+npm start
 ```
 
 Apollo Server will be running at: `http://localhost:4000/graphql`
 
+### Which env file is for what
+
+| File                | Used by                                  |
+|---------------------|------------------------------------------|
+| `.env` (root)       | `docker compose`, for all three services |
+| `apollo/.env`       | Only Apollo on the host (`npm start` in `apollo/`) |
+
+Keep `HASURA_GRAPHQL_ADMIN_SECRET` and `JWT_SECRET` the same in both files. Inside compose, Apollo reaches Hasura at `http://hasura:8080/v1/graphql`; that URL is set in `docker-compose.yml`, not in `.env`.
+
+### Troubleshooting
+
+- **Hasura keeps restarting and its logs say `key "tables" not found` (or no migrations are found).** Hasura reads `hasura/migrations` and `hasura/metadata` through bind mounts. If the clone is in a folder the Docker VM cannot see, the mounts are empty. Colima shares only your home directory by default, and Docker Desktop shares `/Users`. Clone the repo under your home directory (not under `/tmp`), or add the folder to the VM's shared folders.
+- **Postgres login fails after changing `.env`.** Postgres creates its user only the first time the `pgdata` volume is initialised. Reset with `docker compose down -v && docker compose up -d`.
+- **A port is already in use.** Ports `15432`, `8080` and `4000` must be free. Stop the other stack that uses them.
+
 ## 🧪 Useful Scripts
 
-You can run these from the root of the project:
+Apollo scripts (`apollo/package.json`, run from `apollo/`):
 
-| Script                     | Description                            |
-|----------------------------|----------------------------------------|
-| `npm run dev:up`           | Start Hasura + Postgres containers     |
-| `npm run dev:down`         | Stop containers                        |
-| `npm run dev:logs`         | Show logs from Docker services         |
-| `npm run dev:reset`        | Stop and wipe Docker volumes           |
-| `npm run hasura:console`   | Open Hasura Console locally            |
-| `npm run hasura:migrate`   | Apply Hasura migrations and metadata   |
-
-Apollo server scripts (`apollo/package.json`):
-
-| Script              | Description                      |
-|---------------------|----------------------------------|
-| `npm run start`     | Run Apollo server (TypeScript)   |
-| `npm run lint`      | Run ESLint                       |
-| `npm run format`    | Format code using Prettier       |
+| Script                     | Description                                              |
+|----------------------------|----------------------------------------------------------|
+| `npm run start`            | Run Apollo server on the host with ts-node               |
+| `npm run build`            | Compile TypeScript to `dist/`                            |
+| `npm run lint`             | Run ESLint                                               |
+| `npm run format`           | Format code using Prettier                               |
+| `npm run compose:up`       | Build and start the whole stack (root `docker-compose.yml`) |
+| `npm run compose:down`     | Stop the stack                                           |
+| `npm run compose:logs`     | Follow logs from all services                            |
+| `npm run compose:reset`    | Stop, wipe volumes and start again                       |
+| `npm run hasura:console`   | Open the Hasura console with the Hasura CLI (installed separately) |
+| `npm run hasura:migrate`   | Apply migrations and metadata by hand with the Hasura CLI |
 
 ## 🔐 Microsoft OAuth Flow
 
