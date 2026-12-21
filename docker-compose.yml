@@ -23,6 +23,11 @@ services:
     image: hasura/graphql-engine:v2.40.0.cli-migrations-v3
     container_name: rsvp_hasura
     restart: always
+    # The image's docker-entrypoint.sh applies metadata and migrations, then runs `exec "$@"`.
+    # Its default CMD, /bin/sh -c "$HGE_BINARY serve", leaves sh as PID 1, and sh does not
+    # forward SIGTERM, so `docker compose stop` waits 10 s and then SIGKILLs. Exec'ing the
+    # binary makes graphql-engine PID 1 so it receives the signal and shuts down gracefully.
+    command: ["/bin/sh", "-c", "exec $$HGE_BINARY serve"]
     ports:
       # Loopback only: the console/admin API is protected only by the default admin secret
       - "127.0.0.1:8080:8080"
