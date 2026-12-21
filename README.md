@@ -47,11 +47,10 @@ The defaults are for local development only and work as they are. The Microsoft 
 ### 3. Start the whole stack
 
 ```bash
-docker compose up -d
-docker compose ps
+docker compose up -d --build --wait
 ```
 
-Run `docker compose ps` until `postgres`, `hasura` and `apollo` all show `(healthy)`. The first run pulls and builds images, so it takes longer. The services start in order: Hasura waits for a healthy Postgres, and Apollo waits for a healthy Hasura. Hasura applies the migrations and metadata in `hasura/` on every start, so no Hasura CLI step is needed.
+`--build` rebuilds the Apollo image from the current source, so a `git pull` is never served from a stale image. `--wait` returns once `postgres`, `hasura` and `apollo` are all healthy, and exits with an error if one of them fails its healthcheck. The first run pulls and builds images, so it takes longer. `docker compose ps` shows the status at any time. The services start in order: Hasura waits for a healthy Postgres, and Apollo waits for a healthy Hasura. Hasura applies the migrations and metadata in `hasura/` on every start, so no Hasura CLI step is needed.
 
 | Service  | URL                                        | Notes                                              |
 |----------|--------------------------------------------|----------------------------------------------------|
@@ -67,7 +66,7 @@ The Apollo image runs with `NODE_ENV=production`, which turns introspection and 
 
 ```bash
 docker compose down                          # stop; data in the pgdata volume is kept
-docker compose down -v && docker compose up -d   # wipe the database and start fresh
+docker compose down -v && docker compose up -d --build --wait   # wipe the database and start fresh
 ```
 
 ### 5. Run Apollo on the host (optional, for development)
@@ -97,7 +96,7 @@ Keep `HASURA_GRAPHQL_ADMIN_SECRET` and `JWT_SECRET` the same in both files. Insi
 ### Troubleshooting
 
 - **Hasura keeps restarting and its logs say `key "tables" not found` (or no migrations are found).** Hasura reads `hasura/migrations` and `hasura/metadata` through bind mounts. If the clone is in a folder the Docker VM cannot see, the mounts are empty. Colima shares only your home directory by default, and Docker Desktop shares `/Users`. Clone the repo under your home directory (not under `/tmp`), or add the folder to the VM's shared folders.
-- **Postgres login fails after changing `.env`.** Postgres creates its user only the first time the `pgdata` volume is initialised. Reset with `docker compose down -v && docker compose up -d`.
+- **Postgres login fails after changing `.env`.** Postgres creates its user only the first time the `pgdata` volume is initialised. Reset with `docker compose down -v && docker compose up -d --build --wait`.
 - **A port is already in use.** Ports `15432`, `8080` and `4000` must be free. Stop the other stack that uses them.
 
 ## 🧪 Useful Scripts
