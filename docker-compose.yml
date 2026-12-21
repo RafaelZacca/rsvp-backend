@@ -28,6 +28,9 @@ services:
     # forward SIGTERM, so `docker compose stop` waits 10 s and then SIGKILLs. Exec'ing the
     # binary makes graphql-engine PID 1 so it receives the signal and shuts down gracefully.
     command: ["/bin/sh", "-c", "exec $$HGE_BINARY serve"]
+    # Hasura's graceful shutdown waits for its scheduled-trigger poller, which sleeps up to
+    # ~10 s between fetches (not configurable), so allow more than Docker's 10 s default.
+    stop_grace_period: 30s
     ports:
       # Loopback only: the console/admin API is protected only by the default admin secret
       - "127.0.0.1:8080:8080"
