@@ -25,8 +25,9 @@ const defaultDeps: Deps = {
 };
 
 // Anything can be thrown or rejected: show objects as their contents, not as [object Object].
+// compact: true keeps long arrays and nested objects on one line; breakLength alone does not.
 const formatReason = (reason: unknown): string =>
-  typeof reason === 'string' ? reason : inspect(reason, { breakLength: Infinity });
+  typeof reason === 'string' ? reason : inspect(reason, { breakLength: Infinity, compact: true });
 
 const formatError = (err: unknown): string =>
   err instanceof Error ? (err.stack ?? err.message) : formatReason(err);

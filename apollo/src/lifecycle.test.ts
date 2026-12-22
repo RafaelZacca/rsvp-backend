@@ -145,6 +145,20 @@ describe('lifecycle shutdown', { timeout: 5000 }, () => {
     assert.deepEqual(calls.exits, [1]);
   });
 
+  test('a non-Error startup failure with a long array stays on one line', async () => {
+    const { deps, calls } = fakeDeps();
+    const lifecycle = createLifecycle(deps);
+    const list = Array.from({ length: 30 }, (_, i) => i + 1);
+
+    await lifecycle.onStartupFailure({ reason: 'bad config', nested: { list, port: 4000 } });
+
+    assert.equal(calls.errors.length, 1);
+    assert.equal(calls.errors[0].split('\n').length, 1);
+    assert.match(calls.errors[0], /^Startup failed: \{ reason: 'bad config', nested: \{ list: \[/);
+    assert.match(calls.errors[0], /\b30 \], port: 4000 \} \}$/);
+    assert.deepEqual(calls.exits, [1]);
+  });
+
   test('an uncaught exception is logged, shuts down and exits 1', async () => {
     const { deps, calls } = fakeDeps();
     const lifecycle = createLifecycle(deps);
