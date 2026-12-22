@@ -1,10 +1,10 @@
 // ESLint flat config (ESLint 9). Same rules as the former .eslintrc.json: eslint:recommended,
 // @typescript-eslint/recommended and Prettier as an ESLint rule.
-const js = require('@eslint/js');
-const tsPlugin = require('@typescript-eslint/eslint-plugin');
-const prettierRecommended = require('eslint-plugin-prettier/recommended');
+import js from '@eslint/js';
+import tsPlugin from '@typescript-eslint/eslint-plugin';
+import prettierRecommended from 'eslint-plugin-prettier/recommended';
 
-module.exports = [
+export default [
   { ignores: ['**/dist/'] },
   {
     files: ['**/*.ts', '**/*.tsx'],

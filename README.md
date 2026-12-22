@@ -108,7 +108,7 @@ Apollo scripts (`apollo/package.json`, run from `apollo/`):
 | `npm run start`            | Run Apollo server on the host with ts-node               |
 | `npm run build`            | Compile TypeScript to `dist/`                            |
 | `npm test`                 | Run the unit tests with Node's built-in test runner      |
-| `npm run lint`             | Run ESLint with the Prettier check (config in `eslint.config.js`) |
+| `npm run lint`             | Run ESLint with the Prettier check (config in `eslint.config.mjs`) |
 | `npm run format`           | Format code using Prettier                               |
 | `npm run compose:up`       | Build and start the whole stack and wait until all services are healthy (root `docker-compose.yml`) |
 | `npm run compose:down`     | Stop the stack                                           |
