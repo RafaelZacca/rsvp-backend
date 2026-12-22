@@ -5,7 +5,7 @@ const tsPlugin = require('@typescript-eslint/eslint-plugin');
 const prettierRecommended = require('eslint-plugin-prettier/recommended');
 
 module.exports = [
-  { ignores: ['node_modules/', 'dist/'] },
+  { ignores: ['**/dist/'] },
   {
     files: ['**/*.ts', '**/*.tsx'],
     ...js.configs.recommended,
