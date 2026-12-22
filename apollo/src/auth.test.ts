@@ -146,9 +146,9 @@ describe('Microsoft OAuth routes (AC8)', { timeout: 5000 }, () => {
     const tokenUrl = `http://127.0.0.1:${(tokenStub.address() as AddressInfo).port}/token`;
 
     const post = axios.post.bind(axios);
-    mock.method(axios, 'post', (url: string, ...rest: any[]) => {
+    mock.method(axios, 'post', (...[url, data, config]: Parameters<typeof post>) => {
       tokenRequests.push(url);
-      return post(tokenUrl, ...rest);
+      return post(tokenUrl, data, config);
     });
 
     try {

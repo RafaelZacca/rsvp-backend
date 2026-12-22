@@ -2,6 +2,7 @@ import { after, before, beforeEach, describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'http';
 import { AddressInfo } from 'net';
+import { ApolloError } from 'apollo-server';
 import { callHasura } from './hasura';
 import { HasuraStub, hasuraError, startHasuraStub } from '../test/hasuraStub';
 
@@ -60,7 +61,8 @@ describe('callHasura', () => {
     const message = 'invalid input syntax for type uuid: "abc"';
     hasura.respond(() => hasuraError('data-exception', message));
 
-    await assert.rejects(callHasura('query { x }'), (err: any) => {
+    await assert.rejects(callHasura('query { x }'), (err: unknown) => {
+      assert.ok(err instanceof ApolloError);
       assert.equal(err.extensions.code, 'BAD_USER_INPUT');
       assert.equal(err.message, message);
       return true;
@@ -72,7 +74,8 @@ describe('callHasura', () => {
       hasuraError('constraint-violation', 'Foreign key violation. update or delete on table ...')
     );
 
-    await assert.rejects(callHasura('mutation { x }'), (err: any) => {
+    await assert.rejects(callHasura('mutation { x }'), (err: unknown) => {
+      assert.ok(err instanceof ApolloError);
       assert.equal(err.extensions.code, 'CONFLICT');
       assert.equal(err.message, 'Conflicts with existing data');
       return true;
@@ -88,7 +91,8 @@ describe('callHasura', () => {
       )
     );
 
-    await assert.rejects(callHasura('mutation { x }'), (err: any) => {
+    await assert.rejects(callHasura('mutation { x }'), (err: unknown) => {
+      assert.ok(err instanceof ApolloError);
       assert.equal(err.extensions.code, 'BAD_USER_INPUT');
       assert.equal(err.message, 'username cannot be null');
       return true;
@@ -103,7 +107,8 @@ describe('callHasura', () => {
     test(`${label} gives a generic error, never a TypeError`, async () => {
       hasura.respond(() => body);
 
-      await assert.rejects(callHasura('query { x }'), (err: any) => {
+      await assert.rejects(callHasura('query { x }'), (err: unknown) => {
+        assert.ok(err instanceof Error);
         assert.ok(!(err instanceof TypeError));
         assert.equal(err.message, 'Hasura request failed');
         return true;
@@ -120,7 +125,8 @@ describe('callHasura', () => {
     const endpoint = process.env.HASURA_GRAPHQL_ENDPOINT;
     process.env.HASURA_GRAPHQL_ENDPOINT = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
     try {
-      await assert.rejects(callHasura('query { x }'), (err: any) => {
+      await assert.rejects(callHasura('query { x }'), (err: unknown) => {
+        assert.ok(err instanceof Error);
         assert.ok(!(err instanceof TypeError));
         assert.equal(err.message, 'Hasura request failed');
         return true;
@@ -142,7 +148,8 @@ describe('callHasura', () => {
     process.env.HASURA_GRAPHQL_ENDPOINT = `http://127.0.0.1:${port}/v1/graphql`;
     const logged = mock.method(console, 'error', () => {});
     try {
-      await assert.rejects(callHasura('query { x }'), (err: any) => {
+      await assert.rejects(callHasura('query { x }'), (err: unknown) => {
+        assert.ok(err instanceof Error);
         assert.equal(err.message, 'Hasura request failed');
         assert.ok(!(err instanceof TypeError));
         return true;

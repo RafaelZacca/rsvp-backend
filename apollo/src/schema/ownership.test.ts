@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { ApolloError } from 'apollo-server';
 import {
   assertNotNull,
   assertNotReferenced,
@@ -14,7 +15,8 @@ const claims = (id: unknown) => ({
   user: { sub: id, 'https://hasura.io/jwt/claims': { 'x-hasura-user-id': id } },
 });
 
-const hasCode = (code: string) => (err: any) => {
+const hasCode = (code: string) => (err: unknown) => {
+  assert.ok(err instanceof ApolloError);
   assert.equal(err.extensions.code, code);
   return true;
 };
@@ -38,7 +40,8 @@ test('getCallerId returns the claim lowercased', () => {
 test('assertUuid gives BAD_USER_INPUT for a malformed id', () => {
   assert.throws(
     () => assertUuid('abc', 'id'),
-    (err: any) => {
+    (err: unknown) => {
+      assert.ok(err instanceof ApolloError);
       assert.equal(err.extensions.code, 'BAD_USER_INPUT');
       assert.equal(err.message, 'id must be a UUID');
       return true;
@@ -50,7 +53,8 @@ test('assertUuid gives BAD_USER_INPUT for a malformed id', () => {
 test('assertOwner gives FORBIDDEN on a mismatch and ignores case', () => {
   assert.throws(
     () => assertOwner('22222222-2222-4222-8222-222222222222', A, 'Not yours'),
-    (err: any) => {
+    (err: unknown) => {
+      assert.ok(err instanceof ApolloError);
       assert.equal(err.extensions.code, 'FORBIDDEN');
       assert.equal(err.message, 'Not yours');
       return true;
@@ -65,7 +69,8 @@ test('assertOwner gives FORBIDDEN on a mismatch and ignores case', () => {
 test('assertNotNull rejects an explicit null but allows an omitted field', () => {
   assert.throws(
     () => assertNotNull({ id: A, title: null }, ['title', 'date']),
-    (err: any) => {
+    (err: unknown) => {
+      assert.ok(err instanceof ApolloError);
       assert.equal(err.extensions.code, 'BAD_USER_INPUT');
       assert.equal(err.message, 'title cannot be null');
       return true;
@@ -84,7 +89,8 @@ test('assertNotReferenced gives CONFLICT with a correctly pluralised message', (
   const message = (refs: [number, string][]) => {
     try {
       assertNotReferenced('User', refs);
-    } catch (err: any) {
+    } catch (err) {
+      assert.ok(err instanceof ApolloError);
       assert.equal(err.extensions.code, 'CONFLICT');
       return err.message;
     }

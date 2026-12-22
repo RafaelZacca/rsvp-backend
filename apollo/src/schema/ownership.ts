@@ -1,9 +1,18 @@
 import { ApolloError, AuthenticationError, ForbiddenError, UserInputError } from 'apollo-server';
 
+// GraphQL context built in server.ts: `user` is the verified JWT payload (claims signed in auth.ts)
+// and is absent without a valid token. Claim values stay `unknown` until checked.
+export type ResolverContext = {
+  user?: {
+    [claim: string]: unknown;
+    'https://hasura.io/jwt/claims'?: { 'x-hasura-user-id'?: unknown };
+  };
+};
+
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // The caller's id is always the verified JWT's Hasura user id claim, never a client argument.
-export const getCallerId = (context: any): string => {
+export const getCallerId = (context: ResolverContext | undefined): string => {
   if (!context?.user) throw new AuthenticationError('Not authenticated');
 
   const id = context.user['https://hasura.io/jwt/claims']?.['x-hasura-user-id'];
