@@ -1,5 +1,51 @@
 import { AuthenticationError } from 'apollo-server';
 import fetch from 'cross-fetch';
+import { callHasura } from '../hasura';
+import {
+  assertNotNull,
+  assertNotReferenced,
+  assertOwner,
+  assertUuid,
+  getCallerId,
+  notFound,
+} from '../ownership';
+
+const RSVP_COUNT = `
+        rsvps_aggregate(where: { event_id: { _eq: $id } }) {
+          aggregate {
+            count
+          }
+        }`;
+
+// Throws NOT_FOUND or FORBIDDEN unless the caller created the event. With `withRsvpCount`, the
+// same lookup also returns how many RSVPs still reference the event (0 otherwise).
+const assertEventOwner = async (
+  id: string,
+  callerId: string,
+  withRsvpCount = false
+): Promise<number> => {
+  const data = await callHasura<{
+    events_by_pk: { creator_id: string } | null;
+    rsvps_aggregate?: { aggregate: { count: number } };
+  }>(
+    `
+      query EventOwner($id: uuid!) {
+        events_by_pk(id: $id) {
+          creator_id
+        }${withRsvpCount ? RSVP_COUNT : ''}
+      }
+    `,
+    { id }
+  );
+
+  if (!data.events_by_pk) throw notFound('Event');
+  assertOwner(
+    data.events_by_pk.creator_id,
+    callerId,
+    'Only the event creator can change this event'
+  );
+  return data.rsvps_aggregate?.aggregate.count ?? 0;
+};
 
 export const eventResolvers = {
   Query: {
@@ -49,43 +95,32 @@ export const eventResolvers = {
       },
       context: any
     ) => {
-      if (!context.user) throw new AuthenticationError('Not authenticated');
+      const creator_id = getCallerId(context);
 
-      const creator_id = context.user?.['https://hasura.io/jwt/claims']?.['x-hasura-user-id'];
-      if (!creator_id) throw new AuthenticationError('User ID missing in JWT');
-
-      const res = await fetch(process.env.HASURA_GRAPHQL_ENDPOINT!, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-hasura-admin-secret': process.env.HASURA_GRAPHQL_ADMIN_SECRET!,
-        },
-        body: JSON.stringify({
-          query: `
-            mutation CreateEvent($title: String!, $description: String, $date: timestamptz!, $location: String, $creator_id: uuid!) {
-              insert_events_one(object: {
-                title: $title,
-                description: $description,
-                date: $date,
-                location: $location,
-                creator_id: $creator_id
-              }) {
-                id
-                title
-                description
-                date
-                location
-              }
+      const data = await callHasura<{ insert_events_one: any }>(
+        `
+          mutation CreateEvent($title: String!, $description: String, $date: timestamptz!, $location: String, $creator_id: uuid!) {
+            insert_events_one(object: {
+              title: $title,
+              description: $description,
+              date: $date,
+              location: $location,
+              creator_id: $creator_id
+            }) {
+              id
+              title
+              description
+              date
+              location
             }
-          `,
-          variables: {
-            ...args,
-            creator_id,
-          },
-        }),
-      });
+          }
+        `,
+        {
+          ...args,
+          creator_id,
+        }
+      );
 
-      const { data } = await res.json();
       return data.insert_events_one;
     },
 
@@ -94,59 +129,52 @@ export const eventResolvers = {
       args: { id: string; title?: string; description?: string; date?: string; location?: string },
       context: any
     ) => {
-      if (!context.user) throw new AuthenticationError('Not authenticated');
-
+      const callerId = getCallerId(context);
       const { id, ..._set } = args;
+      assertUuid(id, 'id');
+      assertNotNull(_set, ['title', 'date']);
 
-      const res = await fetch(process.env.HASURA_GRAPHQL_ENDPOINT!, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-hasura-admin-secret': process.env.HASURA_GRAPHQL_ADMIN_SECRET!,
-        },
-        body: JSON.stringify({
-          query: `
-            mutation UpdateEvent($id: uuid!, $_set: events_set_input!) {
-              update_events_by_pk(pk_columns: { id: $id }, _set: $_set) {
-                id
-                title
-                description
-                date
-                location
-              }
+      await assertEventOwner(id, callerId);
+
+      const data = await callHasura<{ update_events_by_pk: any }>(
+        `
+          mutation UpdateEvent($id: uuid!, $_set: events_set_input!) {
+            update_events_by_pk(pk_columns: { id: $id }, _set: $_set) {
+              id
+              title
+              description
+              date
+              location
             }
-          `,
-          variables: { id, _set },
-        }),
-      });
+          }
+        `,
+        { id, _set }
+      );
 
-      const { data } = await res.json();
+      if (!data.update_events_by_pk) throw notFound('Event');
       return data.update_events_by_pk;
     },
 
     deleteEvent: async (_: any, args: { id: string }, context: any) => {
-      if (!context.user) throw new AuthenticationError('Not authenticated');
+      const callerId = getCallerId(context);
+      assertUuid(args.id, 'id');
 
-      const res = await fetch(process.env.HASURA_GRAPHQL_ENDPOINT!, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-hasura-admin-secret': process.env.HASURA_GRAPHQL_ADMIN_SECRET!,
-        },
-        body: JSON.stringify({
-          query: `
-            mutation DeleteEvent($id: uuid!) {
-              delete_events_by_pk(id: $id) {
-                id
-                title
-              }
+      const rsvpCount = await assertEventOwner(args.id, callerId, true);
+      assertNotReferenced('Event', [[rsvpCount, 'RSVP']]);
+
+      const data = await callHasura<{ delete_events_by_pk: any }>(
+        `
+          mutation DeleteEvent($id: uuid!) {
+            delete_events_by_pk(id: $id) {
+              id
+              title
             }
-          `,
-          variables: { id: args.id },
-        }),
-      });
+          }
+        `,
+        { id: args.id }
+      );
 
-      const { data } = await res.json();
+      if (!data.delete_events_by_pk) throw notFound('Event');
       return data.delete_events_by_pk;
     },
   },
