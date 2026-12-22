@@ -1,9 +1,10 @@
 import { after, before, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createUser, userResolvers } from './user.resolvers';
-import { HasuraStub, hasuraError, startHasuraStub } from '../../test/hasuraStub';
+import { HasuraRequest, HasuraStub, hasuraError, startHasuraStub } from '../../test/hasuraStub';
+import { A, B, UNKNOWN, asA, withCode } from '../../test/contexts';
 
-const signedIn = { user: { sub: 'test-user' } };
+const signedIn = asA;
 
 describe('user resolvers never read or write password', () => {
   let hasura: HasuraStub;
@@ -67,27 +68,167 @@ describe('user resolvers never read or write password', () => {
   // in user.typeDefs.test.ts. The resolver forwards whatever arguments reach it, so this test cannot
   // tell the fixed code from the unfixed code on its own.
   test('updateUser sends only the given fields in _set (AC7 regression)', async () => {
-    const row = { id: 'u3', username: 'carol', email: null, external_id: null };
-    hasura.respond(() => ({ data: { update_users_by_pk: row } }));
+    const row = { id: A, username: 'carol', email: null, external_id: null };
+    hasura.respond((body) =>
+      body.query.includes('update_users_by_pk')
+        ? { data: { update_users_by_pk: row } }
+        : { data: { users_by_pk: { id: A } } }
+    );
 
     const result = await userResolvers.Mutation.updateUser(
       null,
-      { id: 'u3', username: 'carol' },
+      { id: A, username: 'carol' },
       signedIn
     );
 
     assert.deepEqual(result, row);
-    const [request] = hasura.requests;
+    const request = hasura.requests.find((r) => r.query.includes('update_users_by_pk'))!;
     assert.doesNotMatch(request.query, /password/);
-    assert.deepEqual(request.variables, { id: 'u3', _set: { username: 'carol' } });
+    assert.deepEqual(request.variables, { id: A, _set: { username: 'carol' } });
   });
 
   test('users and updateUser still require authentication', async () => {
     await assert.rejects(userResolvers.Query.users(null, {}, {}), /Not authenticated/);
     await assert.rejects(
-      userResolvers.Mutation.updateUser(null, { id: 'u3', username: 'x' }, {}),
+      userResolvers.Mutation.updateUser(null, { id: A, username: 'x' }, {}),
       /Not authenticated/
     );
+    assert.equal(hasura.requests.length, 0);
+  });
+});
+
+describe('user mutations enforce ownership', () => {
+  let hasura: HasuraStub;
+  // Lookup result; null means the user does not exist.
+  let existing: string | null;
+  let events: number;
+  let rsvps: number;
+  let mutationResult: object | null;
+
+  const { updateUser, deleteUser } = userResolvers.Mutation;
+  const mutations = () => hasura.requests.filter((r) => /(update|delete)_users/.test(r.query));
+
+  before(async () => {
+    hasura = await startHasuraStub();
+    process.env.HASURA_GRAPHQL_ENDPOINT = hasura.url;
+    process.env.HASURA_GRAPHQL_ADMIN_SECRET = 'test-secret';
+    hasura.respond((body: HasuraRequest) => {
+      if (body.query.includes('update_users_by_pk'))
+        return { data: { update_users_by_pk: mutationResult } };
+      if (body.query.includes('delete_users_by_pk'))
+        return { data: { delete_users_by_pk: mutationResult } };
+      if (body.query.includes('users_by_pk')) {
+        const data: any = { users_by_pk: existing ? { id: existing } : null };
+        if (body.query.includes('events_aggregate')) {
+          data.events_aggregate = { aggregate: { count: events } };
+          data.rsvps_aggregate = { aggregate: { count: rsvps } };
+        }
+        return { data };
+      }
+      return { errors: [{ message: 'unexpected query' }] };
+    });
+  });
+
+  beforeEach(() => {
+    hasura.requests.length = 0;
+    existing = A;
+    events = 0;
+    rsvps = 0;
+    mutationResult = { id: A, username: 'qa-a', email: 'a@example.com', external_id: 'ms-a' };
+  });
+
+  after(async () => {
+    await hasura.close();
+  });
+
+  test('createUser is not a public mutation (AC7)', () => {
+    assert.ok(!('createUser' in userResolvers.Mutation));
+  });
+
+  test('a user can update their own account (AC8)', async () => {
+    const result = await updateUser(null, { id: A, username: 'new' }, asA);
+
+    assert.deepEqual(result, mutationResult);
+    assert.deepEqual(mutations()[0].variables, { id: A, _set: { username: 'new' } });
+  });
+
+  test("another user's account gives FORBIDDEN and no mutation is sent (AC8)", async () => {
+    existing = B;
+    await assert.rejects(updateUser(null, { id: B, username: 'x' }, asA), withCode('FORBIDDEN'));
+    await assert.rejects(deleteUser(null, { id: B }, asA), withCode('FORBIDDEN'));
+    assert.equal(mutations().length, 0);
+  });
+
+  test('deleteUser selects and returns external_id (AC10)', async () => {
+    const result = await deleteUser(null, { id: A }, asA);
+
+    assert.deepEqual(result, mutationResult);
+    const [request] = mutations();
+    assert.match(request.query, /delete_users_by_pk[\s\S]*external_id/);
+    assert.match(hasura.requests[0].query, /events_aggregate[\s\S]*rsvps_aggregate/);
+  });
+
+  test('deleteUser with events or RSVPs gives CONFLICT and sends no delete (AC12)', async () => {
+    events = 1;
+    rsvps = 2;
+    await assert.rejects(
+      deleteUser(null, { id: A }, asA),
+      withCode('CONFLICT', /User still has 1 event and 2 RSVPs/)
+    );
+    events = 0;
+    rsvps = 1;
+    await assert.rejects(deleteUser(null, { id: A }, asA), (err: any) => {
+      assert.equal(err.extensions.code, 'CONFLICT');
+      assert.equal(err.message, 'User still has 1 RSVP; delete it first');
+      return true;
+    });
+    assert.equal(mutations().length, 0);
+  });
+
+  test('an explicit null username gives BAD_USER_INPUT without calling Hasura', async () => {
+    await assert.rejects(
+      updateUser(null, { id: A, username: null as any }, asA),
+      withCode('BAD_USER_INPUT', /^username cannot be null$/)
+    );
+    assert.equal(hasura.requests.length, 0);
+
+    await updateUser(null, { id: A, email: null as any }, asA);
+    assert.deepEqual(mutations()[0].variables, { id: A, _set: { email: null } });
+  });
+
+  test('an unknown id gives NOT_FOUND (AC11)', async () => {
+    existing = null;
+    await assert.rejects(
+      updateUser(null, { id: UNKNOWN, username: 'x' }, asA),
+      withCode('NOT_FOUND')
+    );
+    await assert.rejects(deleteUser(null, { id: UNKNOWN }, asA), withCode('NOT_FOUND'));
+    assert.equal(mutations().length, 0);
+  });
+
+  test('a row deleted between lookup and mutation gives NOT_FOUND (AC11)', async () => {
+    mutationResult = null;
+    await assert.rejects(updateUser(null, { id: A, username: 'x' }, asA), withCode('NOT_FOUND'));
+    await assert.rejects(deleteUser(null, { id: A }, asA), withCode('NOT_FOUND'));
+  });
+
+  test('a malformed id gives BAD_USER_INPUT without calling Hasura (AC11)', async () => {
+    await assert.rejects(
+      updateUser(null, { id: 'abc', username: 'x' }, asA),
+      withCode('BAD_USER_INPUT')
+    );
+    await assert.rejects(deleteUser(null, { id: 'abc' }, asA), withCode('BAD_USER_INPUT'));
+    assert.equal(hasura.requests.length, 0);
+  });
+
+  test('no or invalid token gives UNAUTHENTICATED without calling Hasura (AC13)', async () => {
+    for (const context of [{}, { user: { sub: 'qa' } }]) {
+      await assert.rejects(
+        updateUser(null, { id: A, username: 'x' }, context),
+        withCode('UNAUTHENTICATED')
+      );
+      await assert.rejects(deleteUser(null, { id: A }, context), withCode('UNAUTHENTICATED'));
+    }
     assert.equal(hasura.requests.length, 0);
   });
 });
