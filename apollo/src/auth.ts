@@ -79,7 +79,7 @@ router.get(
 
     const userResult = await step(
       () =>
-        callHasura<{ users: { id: string; email?: string; username?: string }[] }>(
+        callHasura<{ users: { id: string; email?: string | null; username?: string }[] }>(
           `
             query GetUserByExternalId($external_id: String!) {
               users(where: { external_id: { _eq: $external_id } }) {

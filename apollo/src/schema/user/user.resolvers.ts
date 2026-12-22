@@ -8,14 +8,18 @@ import {
   assertUuid,
   getCallerId,
   notFound,
+  ResolverContext,
 } from '../ownership';
+
+// User fields the mutations select from Hasura.
+type UserRow = { id: string; username: string; email: string | null; external_id: string | null };
 
 // Internal: used by the OAuth callback to sign up a new user. Not exposed in the GraphQL schema.
 export const createUser = async (
-  _: any,
+  _: unknown,
   args: { username: string; email?: string; external_id?: string }
 ) => {
-  const data = await callHasura<{ insert_users_one: any }>(
+  const data = await callHasura<{ insert_users_one: UserRow }>(
     `
       mutation CreateUser($username: String!, $email: String, $external_id: String) {
         insert_users_one(object: {
@@ -82,7 +86,7 @@ const assertAccountOwner = async (
 
 export const userResolvers = {
   Query: {
-    users: async (_: any, __: any, context: any) => {
+    users: async (_: unknown, __: unknown, context: ResolverContext) => {
       if (!context.user) throw new AuthenticationError('Not authenticated');
 
       const res = await fetch(process.env.HASURA_GRAPHQL_ENDPOINT!, {
@@ -118,13 +122,13 @@ export const userResolvers = {
 
   Mutation: {
     updateUser: async (
-      _: any,
+      _: unknown,
       args: {
         id: string;
-        username?: string;
-        email?: string;
+        username?: string | null;
+        email?: string | null;
       },
-      context: any
+      context: ResolverContext
     ) => {
       const callerId = getCallerId(context);
       const { id, ...fieldsToUpdate } = args;
@@ -133,7 +137,7 @@ export const userResolvers = {
 
       await assertAccountOwner(id, callerId);
 
-      const data = await callHasura<{ update_users_by_pk: any }>(
+      const data = await callHasura<{ update_users_by_pk: UserRow | null }>(
         `
           mutation UpdateUser($id: uuid!, $_set: users_set_input!) {
             update_users_by_pk(pk_columns: { id: $id }, _set: $_set) {
@@ -154,7 +158,7 @@ export const userResolvers = {
       return data.update_users_by_pk;
     },
 
-    deleteUser: async (_: any, args: { id: string }, context: any) => {
+    deleteUser: async (_: unknown, args: { id: string }, context: ResolverContext) => {
       const callerId = getCallerId(context);
       assertUuid(args.id, 'id');
 
@@ -164,7 +168,7 @@ export const userResolvers = {
         [rsvps, 'RSVP'],
       ]);
 
-      const data = await callHasura<{ delete_users_by_pk: any }>(
+      const data = await callHasura<{ delete_users_by_pk: UserRow | null }>(
         `
           mutation DeleteUser($id: uuid!) {
             delete_users_by_pk(id: $id) {
