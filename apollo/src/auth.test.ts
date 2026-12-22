@@ -1,13 +1,14 @@
-import { after, before, describe, mock, test } from 'node:test';
+import { after, afterEach, before, describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'http';
 import { AddressInfo } from 'net';
+import util from 'util';
 import express from 'express';
 import axios from 'axios';
 import authRouter from './auth';
-import { HasuraStub, startHasuraStub } from './test/hasuraStub';
+import { HasuraStub, hasuraError, startHasuraStub } from './test/hasuraStub';
 
-describe('Microsoft OAuth routes (AC8)', () => {
+describe('Microsoft OAuth routes (AC8)', { timeout: 5000 }, () => {
   let hasura: HasuraStub;
   let server: http.Server;
   let baseUrl: string;
@@ -19,6 +20,7 @@ describe('Microsoft OAuth routes (AC8)', () => {
     process.env.JWT_SECRET = 'test-jwt-secret';
     process.env.MICROSOFT_CLIENT_ID = 'test-client-id';
     process.env.MICROSOFT_REDIRECT_URI = 'http://localhost:4000/auth/microsoft/callback';
+    process.env.MICROSOFT_CLIENT_SECRET = 'test-client-secret';
 
     const app = express();
     app.use(authRouter);
@@ -27,8 +29,13 @@ describe('Microsoft OAuth routes (AC8)', () => {
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
 
-  after(async () => {
+  afterEach(() => {
     mock.restoreAll();
+  });
+
+  after(async () => {
+    // A request left hanging by an unanswered callback must not keep the file running.
+    server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await hasura.close();
   });
@@ -74,5 +81,250 @@ describe('Microsoft OAuth routes (AC8)', () => {
       email: 'new@example.com',
       external_id: 'ms-new',
     });
+  });
+
+  // Signs in as a Microsoft user who has no account yet; `insert` is Hasura's answer to the
+  // sign-up insert.
+  const newMicrosoftUser = (insert: object) => {
+    mock.method(axios, 'post', async () => ({ data: { access_token: 'ms-access-token' } }));
+    mock.method(axios, 'get', async () => ({
+      data: { id: 'ms-dup', displayName: 'Dup User', mail: 'dup@example.com' },
+    }));
+    hasura.respond((body) =>
+      body.query.includes('insert_users_one') ? insert : { data: { users: [] } }
+    );
+  };
+
+  // Calls the callback with console.error silenced and returns the status, body and log lines.
+  // Each line is formatted the way console.error prints it, so a logged error object shows its
+  // request config (and any secret in it).
+  const callback = async (query: string) => {
+    const logged = mock.method(console, 'error', () => {});
+    try {
+      const res = await fetch(`${baseUrl}/auth/microsoft/callback${query}`);
+      const text = await res.text();
+      return {
+        status: res.status,
+        type: res.headers.get('content-type') ?? '',
+        text,
+        logs: logged.mock.calls.map((call) => util.format(...call.arguments)),
+      };
+    } finally {
+      logged.mock.restore();
+    }
+  };
+
+  test('callback fails cleanly when Hasura rejects the sign-up', async () => {
+    newMicrosoftUser(
+      hasuraError('constraint-violation', 'Uniqueness violation. duplicate key value')
+    );
+
+    const res = await callback('?code=x');
+
+    assert.equal(res.status, 502);
+    assert.deepEqual(JSON.parse(res.text), { error: 'Could not create the user account' });
+    assert.ok(res.logs.some((line) => line.includes('Could not create the user account')));
+  });
+
+  // Stand-in for Microsoft's token endpoint answering `status` and `body`. The real axios.post is
+  // sent to it instead of Microsoft, so Microsoft is never called. `run` gets the URLs that
+  // axios.post was given.
+  const withTokenEndpoint = async (
+    status: number,
+    body: object,
+    run: (tokenRequests: string[]) => Promise<void>
+  ) => {
+    const tokenRequests: string[] = [];
+    const tokenStub = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(body));
+      });
+    });
+    await new Promise<void>((resolve) => tokenStub.listen(0, '127.0.0.1', resolve));
+    const tokenUrl = `http://127.0.0.1:${(tokenStub.address() as AddressInfo).port}/token`;
+
+    const post = axios.post.bind(axios);
+    mock.method(axios, 'post', (url: string, ...rest: any[]) => {
+      tokenRequests.push(url);
+      return post(tokenUrl, ...rest);
+    });
+
+    try {
+      await run(tokenRequests);
+    } finally {
+      await new Promise<void>((resolve) => tokenStub.close(() => resolve()));
+    }
+  };
+
+  test('a bogus code gives 400 and the API keeps serving', async () => {
+    const graph = mock.method(axios, 'get', async () => {
+      throw new Error('the profile must not be requested');
+    });
+
+    // Microsoft's answer to an unknown, expired or reused code.
+    await withTokenEndpoint(
+      400,
+      {
+        error: 'invalid_grant',
+        error_description: "AADSTS70000: The provided value for the 'code' parameter is not valid.",
+      },
+      async (tokenRequests) => {
+        const res = await callback('?code=bogus');
+
+        assert.equal(res.status, 400);
+        assert.match(res.type, /application\/json/);
+        assert.deepEqual(JSON.parse(res.text), { error: 'Invalid or expired authorization code' });
+        assert.doesNotMatch(res.text, /AADSTS|invalid_grant|127\.0\.0\.1/);
+        assert.deepEqual(tokenRequests, [
+          'https://login.microsoftonline.com/common/oauth2/v2.0/token',
+        ]);
+        assert.equal(graph.mock.callCount(), 0);
+        assert.ok(res.logs.some((line) => line.includes('status code 400')));
+        assert.ok(res.logs.every((line) => !line.includes('test-client-secret')));
+      }
+    );
+
+    const next = await fetch(`${baseUrl}/auth/microsoft`, { redirect: 'manual' });
+    assert.equal(next.status, 302);
+  });
+
+  // Either signal on its own (status 400, or an invalid_grant error) means a bad code.
+  const badCodeAnswers: [string, number, object][] = [
+    [
+      'a 400 with another error (invalid_request)',
+      400,
+      {
+        error: 'invalid_request',
+        error_description: "AADSTS900144: The request body must contain the 'code' parameter.",
+      },
+    ],
+    [
+      'invalid_grant with a non-400 status (401)',
+      401,
+      {
+        error: 'invalid_grant',
+        error_description: 'AADSTS54005: OAuth2 Authorization code was already redeemed.',
+      },
+    ],
+  ];
+
+  for (const [name, status, body] of badCodeAnswers) {
+    test(`${name} gives 400`, async () => {
+      const graph = mock.method(axios, 'get', async () => {
+        throw new Error('the profile must not be requested');
+      });
+
+      await withTokenEndpoint(status, body, async (tokenRequests) => {
+        const res = await callback('?code=x');
+
+        assert.equal(res.status, 400);
+        assert.deepEqual(JSON.parse(res.text), { error: 'Invalid or expired authorization code' });
+        assert.doesNotMatch(res.text, /AADSTS|invalid_request|invalid_grant|127\.0\.0\.1/);
+        assert.equal(tokenRequests.length, 1);
+        assert.equal(graph.mock.callCount(), 0);
+        assert.ok(res.logs.some((line) => line.includes(`status code ${status}`)));
+        assert.ok(res.logs.every((line) => !line.includes('test-client-secret')));
+      });
+    });
+  }
+
+  // Failures on the server's side or Microsoft's, not a bad code from the client.
+  const upstreamFailures: [string, number, object][] = [
+    [
+      'a rejected client secret (401 invalid_client)',
+      401,
+      {
+        error: 'invalid_client',
+        error_description: 'AADSTS7000215: Invalid client secret provided.',
+      },
+    ],
+    [
+      'throttling (429)',
+      429,
+      { error: 'temporarily_unavailable', error_description: 'AADSTS50196: Too many requests.' },
+    ],
+    [
+      'an unavailable token endpoint (503)',
+      503,
+      { error: 'temporarily_unavailable', error_description: 'AADSTS90033: Service unavailable.' },
+    ],
+  ];
+
+  for (const [name, status, body] of upstreamFailures) {
+    test(`${name} gives 502`, async () => {
+      const graph = mock.method(axios, 'get', async () => {
+        throw new Error('the profile must not be requested');
+      });
+
+      await withTokenEndpoint(status, body, async (tokenRequests) => {
+        const res = await callback('?code=x');
+
+        assert.equal(res.status, 502);
+        assert.deepEqual(JSON.parse(res.text), { error: 'Could not reach Microsoft sign-in' });
+        assert.doesNotMatch(res.text, /AADSTS|invalid_client|127\.0\.0\.1/);
+        assert.equal(tokenRequests.length, 1);
+        assert.equal(graph.mock.callCount(), 0);
+        assert.ok(res.logs.some((line) => line.includes(`status code ${status}`)));
+        assert.ok(res.logs.every((line) => !line.includes('test-client-secret')));
+      });
+    });
+  }
+
+  test('a missing code gives 400 without calling Microsoft', async () => {
+    const post = mock.method(axios, 'post', async () => {
+      throw new Error('the token endpoint must not be called');
+    });
+
+    for (const query of ['', '?error=access_denied', '?code=']) {
+      const res = await callback(query);
+      assert.equal(res.status, 400);
+      assert.deepEqual(JSON.parse(res.text), { error: 'Missing authorization code' });
+    }
+    assert.equal(post.mock.callCount(), 0);
+  });
+
+  test('an unreachable token endpoint gives 502', async () => {
+    mock.method(axios, 'post', async () => {
+      throw Object.assign(new Error('getaddrinfo ENOTFOUND login.microsoftonline.com'), {
+        isAxiosError: true,
+      });
+    });
+
+    const res = await callback('?code=x');
+
+    assert.equal(res.status, 502);
+    assert.deepEqual(JSON.parse(res.text), { error: 'Could not reach Microsoft sign-in' });
+  });
+
+  test('a failed profile request gives 502', async () => {
+    mock.method(axios, 'post', async () => ({ data: { access_token: 'ms-access-token' } }));
+    mock.method(axios, 'get', async () => {
+      throw new Error('Request failed with status code 401');
+    });
+
+    const res = await callback('?code=x');
+
+    assert.equal(res.status, 502);
+    assert.deepEqual(JSON.parse(res.text), { error: 'Could not read the Microsoft profile' });
+    assert.ok(res.logs.some((line) => line.includes('status code 401')));
+  });
+
+  test('an unreachable Hasura gives 502 without naming its address', async () => {
+    newMicrosoftUser({ data: {} });
+    const endpoint = process.env.HASURA_GRAPHQL_ENDPOINT;
+    // Port 9 (discard) on loopback is closed, so the lookup is refused.
+    process.env.HASURA_GRAPHQL_ENDPOINT = 'http://127.0.0.1:9/v1/graphql';
+
+    try {
+      const res = await callback('?code=x');
+
+      assert.equal(res.status, 502);
+      assert.deepEqual(JSON.parse(res.text), { error: 'Could not look up the user account' });
+      assert.doesNotMatch(res.text, /127\.0\.0\.1|ECONNREFUSED/);
+    } finally {
+      process.env.HASURA_GRAPHQL_ENDPOINT = endpoint;
+    }
   });
 });

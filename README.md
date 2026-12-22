@@ -127,6 +127,8 @@ Apollo scripts (`apollo/package.json`, run from `apollo/`):
    - Signs a **JWT token** with the internal `user.id`
 4. JWT token is returned for frontend to use
 
+If a step fails, the callback answers with a JSON body `{ "error": "..." }` and logs the cause on the server: `400` when the authorization code is missing, invalid or expired, and `502` when Microsoft or Hasura fails or can't be reached (for example, Microsoft rejects the app's client secret or throttles the request) or the account can't be created.
+
 **Authorization header format for GraphQL requests:**
 
 ```

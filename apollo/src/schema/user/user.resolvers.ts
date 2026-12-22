@@ -1,37 +1,30 @@
 import { AuthenticationError } from 'apollo-server';
 import fetch from 'cross-fetch';
+import { callHasura } from '../hasura';
 
 // Exporting this exceptionally because we will reuse this on the OAuth flow.
 export const createUser = async (
   _: any,
   args: { username: string; email?: string; external_id?: string }
 ) => {
-  const res = await fetch(process.env.HASURA_GRAPHQL_ENDPOINT!, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-hasura-admin-secret': process.env.HASURA_GRAPHQL_ADMIN_SECRET!,
-    },
-    body: JSON.stringify({
-      query: `
-        mutation CreateUser($username: String!, $email: String, $external_id: String) {
-          insert_users_one(object: {
-            username: $username,
-            email: $email,
-            external_id: $external_id
-          }) {
-            id
-            username
-            email
-            external_id
-          }
+  const data = await callHasura<{ insert_users_one: any }>(
+    `
+      mutation CreateUser($username: String!, $email: String, $external_id: String) {
+        insert_users_one(object: {
+          username: $username,
+          email: $email,
+          external_id: $external_id
+        }) {
+          id
+          username
+          email
+          external_id
         }
-      `,
-      variables: args,
-    }),
-  });
+      }
+    `,
+    args
+  );
 
-  const { data } = await res.json();
   return data.insert_users_one;
 };
 

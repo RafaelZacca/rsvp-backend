@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createUser, userResolvers } from './user.resolvers';
-import { HasuraStub, startHasuraStub } from '../../test/hasuraStub';
+import { HasuraStub, hasuraError, startHasuraStub } from '../../test/hasuraStub';
 
 const signedIn = { user: { sub: 'test-user' } };
 
@@ -47,6 +47,19 @@ describe('user resolvers never read or write password', () => {
     const [request] = hasura.requests;
     assert.doesNotMatch(request.query, /password/);
     assert.ok(!('password' in request.variables!));
+  });
+
+  test('createUser turns a Hasura error into a handled error, not a TypeError', async () => {
+    hasura.respond(() => hasuraError('constraint-violation', 'Uniqueness violation.'));
+
+    await assert.rejects(
+      createUser(null, { username: 'dup', external_id: 'ms-dup' }),
+      (err: any) => {
+        assert.ok(!(err instanceof TypeError));
+        assert.equal(err.extensions.code, 'CONFLICT');
+        return true;
+      }
+    );
   });
 
   // Regression check for AC7: _set carries exactly the fields that were passed. AC6 (password
