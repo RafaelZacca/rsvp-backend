@@ -1,5 +1,6 @@
 // Process lifecycle: one shutdown path for stop signals, unexpected errors and startup failures.
-// index.ts loads this module before the app, so it must not import anything (no dependencies).
+// index.ts loads this module before the app, so it must import only Node built-ins (no packages).
+import { inspect } from 'node:util';
 
 export const SHUTDOWN_TIMEOUT_MS = 5000;
 
@@ -7,6 +8,7 @@ export type Stopper = () => Promise<void>;
 
 type Deps = {
   exit: (code: number) => void;
+  setExitCode: (code: number) => void;
   log: (message: string) => void;
   error: (message: string) => void;
   setTimer: (fn: () => void, ms: number) => { unref(): unknown };
@@ -14,13 +16,20 @@ type Deps = {
 
 const defaultDeps: Deps = {
   exit: (code) => process.exit(code),
+  setExitCode: (code) => {
+    process.exitCode = code;
+  },
   log: (message) => console.log(message),
   error: (message) => console.error(message),
   setTimer: (fn, ms) => setTimeout(fn, ms),
 };
 
+// Anything can be thrown or rejected: show objects as their contents, not as [object Object].
+const formatReason = (reason: unknown): string =>
+  typeof reason === 'string' ? reason : inspect(reason, { breakLength: Infinity });
+
 const formatError = (err: unknown): string =>
-  err instanceof Error ? (err.stack ?? err.message) : String(err);
+  err instanceof Error ? (err.stack ?? err.message) : formatReason(err);
 
 export function createLifecycle(deps: Deps = defaultDeps) {
   let stopper: Stopper | undefined;
@@ -30,6 +39,9 @@ export function createLifecycle(deps: Deps = defaultDeps) {
   const shutdown = async (code: number) => {
     // An error while already shutting down is not lost: it turns the exit code into 1.
     exitCode = Math.max(exitCode, code);
+    // Recorded up front, so the code is right even if the process ends on its own before the
+    // stopper settles (nothing left to keep the event loop alive).
+    deps.setExitCode(exitCode);
     if (shuttingDown) return;
     shuttingDown = true;
     // Not listening yet: there are no requests to finish.
@@ -69,7 +81,7 @@ export function createLifecycle(deps: Deps = defaultDeps) {
     },
     onStartupFailure: (err: unknown) => {
       // One clear line: the message names the cause (port, config value, module).
-      deps.error(`Startup failed: ${err instanceof Error ? err.message : String(err)}`);
+      deps.error(`Startup failed: ${err instanceof Error ? err.message : formatReason(err)}`);
       return shutdown(1);
     },
   };

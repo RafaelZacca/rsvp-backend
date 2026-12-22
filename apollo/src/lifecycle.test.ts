@@ -13,6 +13,7 @@ import {
 function fakeDeps() {
   const calls = {
     exits: [] as number[],
+    exitCodes: [] as number[],
     logs: [] as string[],
     errors: [] as string[],
     timers: [] as { fn: () => void; ms: number; unref: boolean }[],
@@ -20,6 +21,9 @@ function fakeDeps() {
   const deps = {
     exit: (code: number) => {
       calls.exits.push(code);
+    },
+    setExitCode: (code: number) => {
+      calls.exitCodes.push(code);
     },
     log: (message: string) => {
       calls.logs.push(message);
@@ -49,7 +53,11 @@ function countingStopper(result: () => Promise<void> = async () => {}) {
   return stopper;
 }
 
-describe('lifecycle shutdown', () => {
+// A stack trace in a log line: a newline followed by an indented "at ...".
+const STACK = /\n\s+at /;
+
+// Fail fast instead of hanging if a shutdown never finishes.
+describe('lifecycle shutdown', { timeout: 5000 }, () => {
   test('a signal before the server is listening exits 0 at once', async () => {
     const { deps, calls } = fakeDeps();
     const lifecycle = createLifecycle(deps);
@@ -100,6 +108,7 @@ describe('lifecycle shutdown', () => {
 
     assert.equal(calls.errors.length, 1);
     assert.match(calls.errors[0], /^Unhandled promise rejection, shutting down: Error: boom/);
+    assert.match(calls.errors[0], STACK);
     assert.equal(stopper.calls, 1);
     assert.deepEqual(calls.exits, [1]);
   });
@@ -114,6 +123,28 @@ describe('lifecycle shutdown', () => {
     assert.deepEqual(calls.exits, [1]);
   });
 
+  test('a reason that is an object is logged with its contents', async () => {
+    const { deps, calls } = fakeDeps();
+    const lifecycle = createLifecycle(deps);
+
+    await lifecycle.onFatal('Unhandled promise rejection', { code: 'E_HASURA', detail: { n: 1 } });
+
+    assert.deepEqual(calls.errors, [
+      "Unhandled promise rejection, shutting down: { code: 'E_HASURA', detail: { n: 1 } }",
+    ]);
+    assert.deepEqual(calls.exits, [1]);
+  });
+
+  test('a startup failure that is not an Error is still one readable line', async () => {
+    const { deps, calls } = fakeDeps();
+    const lifecycle = createLifecycle(deps);
+
+    await lifecycle.onStartupFailure({ reason: 'bad config' });
+
+    assert.deepEqual(calls.errors, ["Startup failed: { reason: 'bad config' }"]);
+    assert.deepEqual(calls.exits, [1]);
+  });
+
   test('an uncaught exception is logged, shuts down and exits 1', async () => {
     const { deps, calls } = fakeDeps();
     const lifecycle = createLifecycle(deps);
@@ -124,6 +155,7 @@ describe('lifecycle shutdown', () => {
 
     assert.equal(calls.errors.length, 1);
     assert.match(calls.errors[0], /^Uncaught exception, shutting down: Error: kaboom/);
+    assert.match(calls.errors[0], STACK);
     assert.equal(stopper.calls, 1);
     assert.deepEqual(calls.exits, [1]);
   });
@@ -165,6 +197,30 @@ describe('lifecycle shutdown', () => {
     assert.deepEqual(calls.exits, [1]);
   });
 
+  test('the exit code is recorded before waiting for the stopper', async () => {
+    const { deps, calls } = fakeDeps();
+    const lifecycle = createLifecycle(deps);
+    lifecycle.setStopper(countingStopper(() => new Promise<void>(() => {})));
+
+    void lifecycle.onFatal('Uncaught exception', new Error('boom'));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(calls.exitCodes, [1]);
+    assert.deepEqual(calls.exits, []);
+  });
+
+  test('a signal records exit code 0 before waiting for the stopper', async () => {
+    const { deps, calls } = fakeDeps();
+    const lifecycle = createLifecycle(deps);
+    lifecycle.setStopper(countingStopper(() => new Promise<void>(() => {})));
+
+    void lifecycle.onSignal('SIGTERM');
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(calls.exitCodes, [0]);
+    assert.deepEqual(calls.exits, []);
+  });
+
   test('a startup failure logs one line without a stack and exits 1', async () => {
     const { deps, calls } = fakeDeps();
     const lifecycle = createLifecycle(deps);
@@ -189,6 +245,7 @@ describe('lifecycle shutdown', () => {
 
     const stopping = lifecycle.onSignal('SIGTERM');
     await lifecycle.onFatal('Uncaught exception', new Error('during stop'));
+    assert.deepEqual(calls.exitCodes, [0, 1]);
     finishStop();
     await stopping;
 
@@ -197,7 +254,7 @@ describe('lifecycle shutdown', () => {
   });
 });
 
-describe('installProcessHandlers', () => {
+describe('installProcessHandlers', { timeout: 5000 }, () => {
   function recordingLifecycle() {
     const seen: string[] = [];
     const lifecycle: Lifecycle = {
@@ -252,7 +309,7 @@ function runChild(scenario: string, signal?: NodeJS.Signals): Promise<ChildResul
       path.join(__dirname, 'test', 'lifecycleChild.ts'),
       scenario,
     ]);
-    const guard = setTimeout(() => child.kill('SIGKILL'), 15000);
+    const guard = setTimeout(() => child.kill('SIGKILL'), 10000);
     let out = '';
     let err = '';
     let signalled = false;
@@ -272,7 +329,8 @@ function runChild(scenario: string, signal?: NodeJS.Signals): Promise<ChildResul
   });
 }
 
-describe('lifecycle in a real process', () => {
+// Each test starts a ts-node child (about 1 s); the timeout applies to every test.
+describe('lifecycle in a real process', { timeout: 10000 }, () => {
   test('SIGTERM during a busy boot exits 0', async () => {
     const result = await runChild('busy-boot', 'SIGTERM');
 
@@ -294,6 +352,7 @@ describe('lifecycle in a real process', () => {
 
     assert.equal(result.code, 1);
     assert.match(result.err, /Unhandled promise rejection, shutting down: Error: boom/);
+    assert.match(result.err, STACK);
     assert.doesNotMatch(result.err, /Node\.js v/);
     assert.match(result.out, /stopper ran/);
   });
@@ -303,7 +362,15 @@ describe('lifecycle in a real process', () => {
 
     assert.equal(result.code, 1);
     assert.match(result.err, /Uncaught exception, shutting down: Error: boom/);
+    assert.match(result.err, STACK);
     assert.doesNotMatch(result.err, /Node\.js v/);
     assert.match(result.out, /stopper ran/);
+  });
+
+  test('a fatal error still exits 1 when the process ends before the stopper settles', async () => {
+    const result = await runChild('stuck-stop');
+
+    assert.equal(result.code, 1);
+    assert.match(result.err, /Uncaught exception, shutting down: Error: boom/);
   });
 });
