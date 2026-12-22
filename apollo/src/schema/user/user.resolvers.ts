@@ -14,32 +14,6 @@ import {
 // User fields the mutations select from Hasura.
 type UserRow = { id: string; username: string; email: string | null; external_id: string | null };
 
-// Internal: used by the OAuth callback to sign up a new user. Not exposed in the GraphQL schema.
-export const createUser = async (
-  _: unknown,
-  args: { username: string; email?: string; external_id?: string }
-) => {
-  const data = await callHasura<{ insert_users_one: UserRow }>(
-    `
-      mutation CreateUser($username: String!, $email: String, $external_id: String) {
-        insert_users_one(object: {
-          username: $username,
-          email: $email,
-          external_id: $external_id
-        }) {
-          id
-          username
-          email
-          external_id
-        }
-      }
-    `,
-    args
-  );
-
-  return data.insert_users_one;
-};
-
 const REFERENCE_COUNTS = `
         events_aggregate(where: { creator_id: { _eq: $id } }) {
           aggregate {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'http';
 import { AddressInfo } from 'net';
 import { ApolloError } from 'apollo-server';
-import { callHasura } from './hasura';
+import { callHasura, callHasuraAsAdmin } from './hasura';
 import { HasuraStub, hasuraError, startHasuraStub } from '../test/hasuraStub';
 
 describe('callHasura', () => {
@@ -160,5 +160,53 @@ describe('callHasura', () => {
     }
 
     assert.ok(logged.mock.calls.some((call) => /ECONNREFUSED/.test(call.arguments.join(' '))));
+  });
+});
+
+describe('callHasuraAsAdmin', () => {
+  let hasura: HasuraStub;
+
+  before(async () => {
+    hasura = await startHasuraStub();
+    process.env.HASURA_GRAPHQL_ENDPOINT = hasura.url;
+    hasura.respond(() => ({ data: { users: [] } }));
+  });
+
+  beforeEach(() => {
+    process.env.HASURA_GRAPHQL_ADMIN_SECRET = 'test-secret';
+    hasura.requests.length = 0;
+    hasura.headers.length = 0;
+  });
+
+  after(async () => {
+    await hasura.close();
+  });
+
+  test('sends the admin secret and no Authorization header', async () => {
+    const data = await callHasuraAsAdmin<{ users: unknown[] }>('query { users { id } }');
+
+    assert.deepEqual(data, { users: [] });
+    assert.equal(hasura.headers.length, 1);
+    assert.equal(hasura.headers[0]['x-hasura-admin-secret'], 'test-secret');
+    assert.equal(hasura.headers[0].authorization, undefined);
+  });
+
+  test('without HASURA_GRAPHQL_ADMIN_SECRET it fails without calling Hasura', async () => {
+    delete process.env.HASURA_GRAPHQL_ADMIN_SECRET;
+    const logged = mock.method(console, 'error', () => {});
+    try {
+      await assert.rejects(callHasuraAsAdmin('query { users { id } }'), (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.message, 'Hasura request failed');
+        return true;
+      });
+    } finally {
+      logged.mock.restore();
+    }
+
+    assert.equal(hasura.requests.length, 0);
+    assert.ok(
+      logged.mock.calls.some((call) => /ADMIN_SECRET is not set/.test(call.arguments.join(' ')))
+    );
   });
 });

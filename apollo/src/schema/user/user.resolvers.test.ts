@@ -1,8 +1,8 @@
 import { after, before, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ApolloError } from 'apollo-server';
-import { createUser, userResolvers } from './user.resolvers';
-import { HasuraRequest, HasuraStub, hasuraError, startHasuraStub } from '../../test/hasuraStub';
+import { userResolvers } from './user.resolvers';
+import { HasuraRequest, HasuraStub, startHasuraStub } from '../../test/hasuraStub';
 import { A, B, UNKNOWN, asA, withCode } from '../../test/contexts';
 
 const signedIn = asA;
@@ -33,36 +33,6 @@ describe('user resolvers never read or write password', () => {
     assert.deepEqual(result, rows);
     assert.equal(hasura.requests.length, 1);
     assert.doesNotMatch(hasura.requests[0].query, /password/);
-  });
-
-  test('createUser does not send or select password (AC5, AC7)', async () => {
-    const row = { id: 'u2', username: 'bob', email: 'b@example.com', external_id: 'ms-2' };
-    hasura.respond(() => ({ data: { insert_users_one: row } }));
-
-    const result = await createUser(null, {
-      username: 'bob',
-      email: 'b@example.com',
-      external_id: 'ms-2',
-    });
-
-    assert.deepEqual(result, row);
-    const [request] = hasura.requests;
-    assert.doesNotMatch(request.query, /password/);
-    assert.ok(!('password' in request.variables!));
-  });
-
-  test('createUser turns a Hasura error into a handled error, not a TypeError', async () => {
-    hasura.respond(() => hasuraError('constraint-violation', 'Uniqueness violation.'));
-
-    await assert.rejects(
-      createUser(null, { username: 'dup', external_id: 'ms-dup' }),
-      (err: unknown) => {
-        assert.ok(!(err instanceof TypeError));
-        assert.ok(err instanceof ApolloError);
-        assert.equal(err.extensions.code, 'CONFLICT');
-        return true;
-      }
-    );
   });
 
   // Regression check for AC7: _set carries exactly the fields that were passed. AC6 (password

@@ -8,9 +8,10 @@ const fail = (detail: unknown): never => {
   throw new Error('Hasura request failed');
 };
 
-// Sends a query to Hasura with the admin secret and returns its `data`. Hasura errors become
-// GraphQL errors with a stable code, so callers never read `data` from a failed response.
-export const callHasura = async <T>(
+// Sends a query to Hasura with the given auth headers and returns its `data`. Hasura errors
+// become GraphQL errors with a stable code, so callers never read `data` from a failed response.
+const send = async <T>(
+  headers: Record<string, string>,
   query: string,
   variables?: Record<string, unknown>
 ): Promise<T> => {
@@ -18,10 +19,7 @@ export const callHasura = async <T>(
   try {
     res = await fetch(process.env.HASURA_GRAPHQL_ENDPOINT!, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-hasura-admin-secret': process.env.HASURA_GRAPHQL_ADMIN_SECRET!,
-      },
+      headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify({ query, variables }),
     });
   } catch (err) {
@@ -60,4 +58,19 @@ export const callHasura = async <T>(
   if (!json?.data) return fail(json);
 
   return json.data;
+};
+
+// Runs a query with the admin secret.
+export const callHasura = async <T>(query: string, variables?: Record<string, unknown>) =>
+  send<T>({ 'x-hasura-admin-secret': process.env.HASURA_GRAPHQL_ADMIN_SECRET! }, query, variables);
+
+// Admin access, for the sign-in flow in auth.ts only: it runs before the caller has a JWT and
+// must find or create the account by external_id.
+export const callHasuraAsAdmin = async <T>(
+  query: string,
+  variables?: Record<string, unknown>
+): Promise<T> => {
+  const secret = process.env.HASURA_GRAPHQL_ADMIN_SECRET;
+  if (!secret) return fail({ error: 'HASURA_GRAPHQL_ADMIN_SECRET is not set' });
+  return send<T>({ 'x-hasura-admin-secret': secret }, query, variables);
 };

@@ -1,4 +1,4 @@
-import { after, afterEach, before, describe, mock, test } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'http';
 import { AddressInfo } from 'net';
@@ -27,6 +27,11 @@ describe('Microsoft OAuth routes (AC8)', { timeout: 5000 }, () => {
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => server.once('listening', () => resolve()));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  beforeEach(() => {
+    hasura.requests.length = 0;
+    hasura.headers.length = 0;
   });
 
   afterEach(() => {
@@ -81,6 +86,28 @@ describe('Microsoft OAuth routes (AC8)', { timeout: 5000 }, () => {
       email: 'new@example.com',
       external_id: 'ms-new',
     });
+  });
+
+  test('sign-in reaches Hasura with the admin secret, not a user token', async () => {
+    mock.method(axios, 'post', async () => ({ data: { access_token: 'ms-access-token' } }));
+    mock.method(axios, 'get', async () => ({
+      data: { id: 'ms-new', displayName: 'New User', mail: 'new@example.com' },
+    }));
+    hasura.respond((body) =>
+      body.query.includes('insert_users_one')
+        ? { data: { insert_users_one: { id: 'u-new', username: 'New User', email: null } } }
+        : { data: { users: [] } }
+    );
+
+    const res = await fetch(`${baseUrl}/auth/microsoft/callback?code=x`);
+
+    assert.equal(res.status, 200);
+    // The lookup and the sign-up insert.
+    assert.equal(hasura.headers.length, 2);
+    for (const headers of hasura.headers) {
+      assert.equal(headers['x-hasura-admin-secret'], 'test-secret');
+      assert.equal(headers.authorization, undefined);
+    }
   });
 
   // Signs in as a Microsoft user who has no account yet; `insert` is Hasura's answer to the
