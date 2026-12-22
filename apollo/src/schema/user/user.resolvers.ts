@@ -4,7 +4,7 @@ import fetch from 'cross-fetch';
 // Exporting this exceptionally because we will reuse this on the OAuth flow.
 export const createUser = async (
   _: any,
-  args: { username: string; email?: string; password?: string; external_id?: string }
+  args: { username: string; email?: string; external_id?: string }
 ) => {
   const res = await fetch(process.env.HASURA_GRAPHQL_ENDPOINT!, {
     method: 'POST',
@@ -14,17 +14,15 @@ export const createUser = async (
     },
     body: JSON.stringify({
       query: `
-        mutation CreateUser($username: String!, $email: String, $password: String, $external_id: String) {
+        mutation CreateUser($username: String!, $email: String, $external_id: String) {
           insert_users_one(object: {
             username: $username,
             email: $email,
-            password: $password,
             external_id: $external_id
           }) {
             id
             username
             email
-            password
             external_id
           }
         }
@@ -56,7 +54,6 @@ export const userResolvers = {
                 username
                 email
                 external_id
-                password
               }
             }
           `,
@@ -82,7 +79,6 @@ export const userResolvers = {
         id: string;
         username?: string;
         email?: string;
-        password?: string;
         external_id?: string;
       },
       context: any

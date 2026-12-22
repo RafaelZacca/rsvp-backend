@@ -107,6 +107,7 @@ Apollo scripts (`apollo/package.json`, run from `apollo/`):
 |----------------------------|----------------------------------------------------------|
 | `npm run start`            | Run Apollo server on the host with ts-node               |
 | `npm run build`            | Compile TypeScript to `dist/`                            |
+| `npm test`                 | Run the unit tests with Node's built-in test runner      |
 | `npm run lint`             | Run ESLint                                               |
 | `npm run format`           | Format code using Prettier                               |
 | `npm run compose:up`       | Build and start the whole stack (root `docker-compose.yml`) |
