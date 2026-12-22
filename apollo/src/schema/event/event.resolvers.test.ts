@@ -36,7 +36,9 @@ describe('event mutations enforce ownership', () => {
       if (body.query.includes('delete_events_by_pk'))
         return { data: { delete_events_by_pk: mutationResult } };
       if (body.query.includes('events_by_pk')) {
-        const data: any = { events_by_pk: owner ? { creator_id: owner } : null };
+        const data: Record<string, unknown> = {
+          events_by_pk: owner ? { creator_id: owner } : null,
+        };
         if (body.query.includes('rsvps_aggregate'))
           data.rsvps_aggregate = { aggregate: { count: rsvpCount } };
         return { data };
@@ -116,18 +118,18 @@ describe('event mutations enforce ownership', () => {
 
   test('an explicit null for title or date gives BAD_USER_INPUT without calling Hasura', async () => {
     await assert.rejects(
-      updateEvent(null, { id: EA, title: null as any }, asA),
+      updateEvent(null, { id: EA, title: null }, asA),
       withCode('BAD_USER_INPUT', /^title cannot be null$/)
     );
     await assert.rejects(
-      updateEvent(null, { id: EA, date: null as any }, asA),
+      updateEvent(null, { id: EA, date: null }, asA),
       withCode('BAD_USER_INPUT', /^date cannot be null$/)
     );
     assert.equal(hasura.requests.length, 0);
   });
 
   test('an explicit null for an optional column is passed through to clear it', async () => {
-    await updateEvent(null, { id: EA, description: null as any, location: null as any }, asA);
+    await updateEvent(null, { id: EA, description: null, location: null }, asA);
     assert.deepEqual(mutations()[0].variables, {
       id: EA,
       _set: { description: null, location: null },

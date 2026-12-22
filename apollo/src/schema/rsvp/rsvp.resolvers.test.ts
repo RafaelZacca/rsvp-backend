@@ -58,7 +58,9 @@ describe('RSVP mutations enforce ownership', () => {
   });
 
   test('createRsvp ignores a user_id that reaches the resolver (AC3)', async () => {
-    const args = { user_id: A, event_id: EA, status: 'going' } as any;
+    // A variable, not an object literal, so the stray user_id compiles; GraphQL validation
+    // rejects it before a resolver ever sees it.
+    const args = { user_id: A, event_id: EA, status: 'going' };
     await createRsvp(null, args, asB);
 
     assert.equal(mutations()[0].variables!.user_id, B);

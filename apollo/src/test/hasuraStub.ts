@@ -1,7 +1,7 @@
 import http from 'http';
 import { AddressInfo } from 'net';
 
-export type HasuraRequest = { query: string; variables?: Record<string, any> };
+export type HasuraRequest = { query: string; variables?: Record<string, unknown> };
 export type Responder = (body: HasuraRequest) => object;
 
 export type HasuraStub = {

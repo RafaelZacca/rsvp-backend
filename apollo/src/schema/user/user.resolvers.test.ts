@@ -1,5 +1,6 @@
 import { after, before, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { ApolloError } from 'apollo-server';
 import { createUser, userResolvers } from './user.resolvers';
 import { HasuraRequest, HasuraStub, hasuraError, startHasuraStub } from '../../test/hasuraStub';
 import { A, B, UNKNOWN, asA, withCode } from '../../test/contexts';
@@ -55,8 +56,9 @@ describe('user resolvers never read or write password', () => {
 
     await assert.rejects(
       createUser(null, { username: 'dup', external_id: 'ms-dup' }),
-      (err: any) => {
+      (err: unknown) => {
         assert.ok(!(err instanceof TypeError));
+        assert.ok(err instanceof ApolloError);
         assert.equal(err.extensions.code, 'CONFLICT');
         return true;
       }
@@ -118,7 +120,7 @@ describe('user mutations enforce ownership', () => {
       if (body.query.includes('delete_users_by_pk'))
         return { data: { delete_users_by_pk: mutationResult } };
       if (body.query.includes('users_by_pk')) {
-        const data: any = { users_by_pk: existing ? { id: existing } : null };
+        const data: Record<string, unknown> = { users_by_pk: existing ? { id: existing } : null };
         if (body.query.includes('events_aggregate')) {
           data.events_aggregate = { aggregate: { count: events } };
           data.rsvps_aggregate = { aggregate: { count: rsvps } };
@@ -177,7 +179,8 @@ describe('user mutations enforce ownership', () => {
     );
     events = 0;
     rsvps = 1;
-    await assert.rejects(deleteUser(null, { id: A }, asA), (err: any) => {
+    await assert.rejects(deleteUser(null, { id: A }, asA), (err: unknown) => {
+      assert.ok(err instanceof ApolloError);
       assert.equal(err.extensions.code, 'CONFLICT');
       assert.equal(err.message, 'User still has 1 RSVP; delete it first');
       return true;
@@ -187,12 +190,12 @@ describe('user mutations enforce ownership', () => {
 
   test('an explicit null username gives BAD_USER_INPUT without calling Hasura', async () => {
     await assert.rejects(
-      updateUser(null, { id: A, username: null as any }, asA),
+      updateUser(null, { id: A, username: null }, asA),
       withCode('BAD_USER_INPUT', /^username cannot be null$/)
     );
     assert.equal(hasura.requests.length, 0);
 
-    await updateUser(null, { id: A, email: null as any }, asA);
+    await updateUser(null, { id: A, email: null }, asA);
     assert.deepEqual(mutations()[0].variables, { id: A, _set: { email: null } });
   });
 
