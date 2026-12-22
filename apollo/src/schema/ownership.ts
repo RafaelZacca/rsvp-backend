@@ -1,6 +1,6 @@
 import { ApolloError, AuthenticationError, ForbiddenError, UserInputError } from 'apollo-server';
 
-// GraphQL context built in index.ts: `user` is the verified JWT payload (claims signed in auth.ts)
+// GraphQL context built in server.ts: `user` is the verified JWT payload (claims signed in auth.ts)
 // and is absent without a valid token. Claim values stay `unknown` until checked.
 export type ResolverContext = {
   user?: {
