@@ -13,7 +13,7 @@ export const rsvpTypeDefs = gql`
   }
 
   type Mutation {
-    createRsvp(user_id: ID!, event_id: ID!, status: String!): rsvp!
+    createRsvp(event_id: ID!, status: String!): rsvp!
     updateRsvp(id: ID!, status: String!): rsvp
     deleteRsvp(id: ID!): rsvp
   }
