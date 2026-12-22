@@ -5,6 +5,7 @@ import { AddressInfo } from 'net';
 import { ApolloError } from 'apollo-server';
 import { callHasura, callHasuraAsAdmin } from './hasura';
 import { HasuraStub, hasuraError, startHasuraStub } from '../test/hasuraStub';
+import { A, asA, tokenOf, withCode } from '../test/contexts';
 
 describe('callHasura', () => {
   let hasura: HasuraStub;
@@ -12,11 +13,11 @@ describe('callHasura', () => {
   before(async () => {
     hasura = await startHasuraStub();
     process.env.HASURA_GRAPHQL_ENDPOINT = hasura.url;
-    process.env.HASURA_GRAPHQL_ADMIN_SECRET = 'test-secret';
   });
 
   beforeEach(() => {
     hasura.requests.length = 0;
+    hasura.headers.length = 0;
   });
 
   after(async () => {
@@ -26,7 +27,7 @@ describe('callHasura', () => {
   test('sends the query and variables and returns data', async () => {
     hasura.respond(() => ({ data: { events: [{ id: 'e1' }] } }));
 
-    const data = await callHasura<{ events: { id: string }[] }>('query Q($id: uuid!) { x }', {
+    const data = await callHasura<{ events: { id: string }[] }>(asA, 'query Q($id: uuid!) { x }', {
       id: 'e1',
     });
 
@@ -36,32 +37,50 @@ describe('callHasura', () => {
     ]);
   });
 
-  test('sends the admin secret header', async () => {
-    let headers: http.IncomingHttpHeaders = {};
-    const server = http.createServer((req, res) => {
-      headers = req.headers;
-      req.resume();
-      req.on('end', () => res.end(JSON.stringify({ data: {} })));
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const endpoint = process.env.HASURA_GRAPHQL_ENDPOINT;
-    process.env.HASURA_GRAPHQL_ENDPOINT = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-    try {
-      await callHasura('query { x }');
-    } finally {
-      process.env.HASURA_GRAPHQL_ENDPOINT = endpoint;
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+  test("forwards the caller's JWT and never the admin secret", async () => {
+    hasura.respond(() => ({ data: {} }));
 
-    assert.equal(headers['x-hasura-admin-secret'], 'test-secret');
-    assert.equal(headers['content-type'], 'application/json');
+    await callHasura(asA, 'query { x }');
+
+    assert.equal(hasura.headers.length, 1);
+    assert.equal(hasura.headers[0].authorization, `Bearer ${tokenOf(A)}`);
+    assert.equal(hasura.headers[0]['x-hasura-admin-secret'], undefined);
+    assert.equal(hasura.headers[0]['content-type'], 'application/json');
   });
+
+  test('without a token it rejects UNAUTHENTICATED and sends nothing', async () => {
+    for (const context of [{}, { user: asA.user }]) {
+      await assert.rejects(callHasura(context, 'query { x }'), withCode('UNAUTHENTICATED'));
+    }
+    assert.equal(hasura.requests.length, 0);
+  });
+
+  // Codes and messages as Hasura v2.40 returns them for an expired token and for a token without
+  // the claims namespace.
+  for (const [code, message] of [
+    ['invalid-jwt', 'Could not verify JWT: JWTExpired'],
+    ['jwt-invalid-claims', "claims key: 'https://hasura.io/jwt/claims' not found"],
+  ]) {
+    test(`${code} becomes UNAUTHENTICATED and the cause is logged`, async () => {
+      hasura.respond(() => hasuraError(code, message));
+      const logged = mock.method(console, 'error', () => {});
+      try {
+        await assert.rejects(
+          callHasura(asA, 'query { x }'),
+          withCode('UNAUTHENTICATED', /^Not authenticated$/)
+        );
+      } finally {
+        logged.mock.restore();
+      }
+      assert.ok(logged.mock.calls.some((call) => call.arguments.join(' ').includes(message)));
+    });
+  }
 
   test('data-exception becomes BAD_USER_INPUT with the Hasura message', async () => {
     const message = 'invalid input syntax for type uuid: "abc"';
     hasura.respond(() => hasuraError('data-exception', message));
 
-    await assert.rejects(callHasura('query { x }'), (err: unknown) => {
+    await assert.rejects(callHasura(asA, 'query { x }'), (err: unknown) => {
       assert.ok(err instanceof ApolloError);
       assert.equal(err.extensions.code, 'BAD_USER_INPUT');
       assert.equal(err.message, message);
@@ -74,7 +93,7 @@ describe('callHasura', () => {
       hasuraError('constraint-violation', 'Foreign key violation. update or delete on table ...')
     );
 
-    await assert.rejects(callHasura('mutation { x }'), (err: unknown) => {
+    await assert.rejects(callHasura(asA, 'mutation { x }'), (err: unknown) => {
       assert.ok(err instanceof ApolloError);
       assert.equal(err.extensions.code, 'CONFLICT');
       assert.equal(err.message, 'Conflicts with existing data');
@@ -91,7 +110,7 @@ describe('callHasura', () => {
       )
     );
 
-    await assert.rejects(callHasura('mutation { x }'), (err: unknown) => {
+    await assert.rejects(callHasura(asA, 'mutation { x }'), (err: unknown) => {
       assert.ok(err instanceof ApolloError);
       assert.equal(err.extensions.code, 'BAD_USER_INPUT');
       assert.equal(err.message, 'username cannot be null');
@@ -107,7 +126,7 @@ describe('callHasura', () => {
     test(`${label} gives a generic error, never a TypeError`, async () => {
       hasura.respond(() => body);
 
-      await assert.rejects(callHasura('query { x }'), (err: unknown) => {
+      await assert.rejects(callHasura(asA, 'query { x }'), (err: unknown) => {
         assert.ok(err instanceof Error);
         assert.ok(!(err instanceof TypeError));
         assert.equal(err.message, 'Hasura request failed');
@@ -125,7 +144,7 @@ describe('callHasura', () => {
     const endpoint = process.env.HASURA_GRAPHQL_ENDPOINT;
     process.env.HASURA_GRAPHQL_ENDPOINT = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
     try {
-      await assert.rejects(callHasura('query { x }'), (err: unknown) => {
+      await assert.rejects(callHasura(asA, 'query { x }'), (err: unknown) => {
         assert.ok(err instanceof Error);
         assert.ok(!(err instanceof TypeError));
         assert.equal(err.message, 'Hasura request failed');
@@ -148,7 +167,7 @@ describe('callHasura', () => {
     process.env.HASURA_GRAPHQL_ENDPOINT = `http://127.0.0.1:${port}/v1/graphql`;
     const logged = mock.method(console, 'error', () => {});
     try {
-      await assert.rejects(callHasura('query { x }'), (err: unknown) => {
+      await assert.rejects(callHasura(asA, 'query { x }'), (err: unknown) => {
         assert.ok(err instanceof Error);
         assert.equal(err.message, 'Hasura request failed');
         assert.ok(!(err instanceof TypeError));

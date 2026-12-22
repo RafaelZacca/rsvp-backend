@@ -1,5 +1,6 @@
-import { ApolloError, UserInputError } from 'apollo-server';
+import { ApolloError, AuthenticationError, UserInputError } from 'apollo-server';
 import fetch from 'cross-fetch';
+import { ResolverContext } from './ownership';
 
 type HasuraError = { message?: string; extensions?: { code?: string } };
 
@@ -50,6 +51,12 @@ const send = async <T>(
           );
         }
         throw new ApolloError('Conflicts with existing data', 'CONFLICT');
+      case 'invalid-jwt':
+      case 'jwt-invalid-claims':
+        // Apollo verified the token already, so this means it expired in between, or Hasura's
+        // HASURA_GRAPHQL_JWT_SECRET key does not match JWT_SECRET. Log it so the cause is visible.
+        console.error('Hasura rejected the JWT:', JSON.stringify(json, null, 2));
+        throw new AuthenticationError('Not authenticated');
       default:
         return fail(json);
     }
@@ -60,9 +67,16 @@ const send = async <T>(
   return json.data;
 };
 
-// Runs a query with the admin secret.
-export const callHasura = async <T>(query: string, variables?: Record<string, unknown>) =>
-  send<T>({ 'x-hasura-admin-secret': process.env.HASURA_GRAPHQL_ADMIN_SECRET! }, query, variables);
+// Runs a query as the signed-in caller: forwards their JWT, so Hasura applies the `user` role's
+// permissions (hasura/metadata/databases/default/tables). Every GraphQL resolver uses this.
+export const callHasura = async <T>(
+  context: ResolverContext,
+  query: string,
+  variables?: Record<string, unknown>
+): Promise<T> => {
+  if (!context.token) throw new AuthenticationError('Not authenticated');
+  return send<T>({ Authorization: `Bearer ${context.token}` }, query, variables);
+};
 
 // Admin access, for the sign-in flow in auth.ts only: it runs before the caller has a JWT and
 // must find or create the account by external_id.

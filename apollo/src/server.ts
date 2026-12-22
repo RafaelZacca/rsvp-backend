@@ -39,7 +39,7 @@ const server = new ApolloServer({
 
     try {
       const user = jwt.verify(token, process.env.JWT_SECRET!);
-      return { user };
+      return { user, token };
     } catch {
       return {}; // invalid token, no user
     }

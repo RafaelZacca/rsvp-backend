@@ -1,9 +1,9 @@
-import { after, before, beforeEach, describe, test } from 'node:test';
+import { after, before, beforeEach, describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ApolloError } from 'apollo-server';
 import { userResolvers } from './user.resolvers';
-import { HasuraRequest, HasuraStub, startHasuraStub } from '../../test/hasuraStub';
-import { A, B, UNKNOWN, asA, withCode } from '../../test/contexts';
+import { HasuraRequest, HasuraStub, hasuraError, startHasuraStub } from '../../test/hasuraStub';
+import { A, B, UNKNOWN, asA, tokenOf, withCode } from '../../test/contexts';
 
 const signedIn = asA;
 
@@ -13,11 +13,11 @@ describe('user resolvers never read or write password', () => {
   before(async () => {
     hasura = await startHasuraStub();
     process.env.HASURA_GRAPHQL_ENDPOINT = hasura.url;
-    process.env.HASURA_GRAPHQL_ADMIN_SECRET = 'test-secret';
   });
 
   beforeEach(() => {
     hasura.requests.length = 0;
+    hasura.headers.length = 0;
   });
 
   after(async () => {
@@ -67,6 +67,37 @@ describe('user resolvers never read or write password', () => {
     );
     assert.equal(hasura.requests.length, 0);
   });
+
+  test('users with a token but no user id claim gives UNAUTHENTICATED without calling Hasura', async () => {
+    await assert.rejects(
+      userResolvers.Query.users(null, {}, { user: { sub: 'qa' }, token: 'token-qa' }),
+      withCode('UNAUTHENTICATED')
+    );
+    assert.equal(hasura.requests.length, 0);
+  });
+
+  test("users forwards the caller's JWT, so Hasura returns only their own account", async () => {
+    hasura.respond(() => ({ data: { users: [] } }));
+
+    await userResolvers.Query.users(null, {}, signedIn);
+
+    assert.equal(hasura.headers.length, 1);
+    assert.equal(hasura.headers[0].authorization, `Bearer ${tokenOf(A)}`);
+    assert.equal(hasura.headers[0]['x-hasura-admin-secret'], undefined);
+  });
+
+  test('a Hasura error on users goes through the shared error mapping', async () => {
+    hasura.respond(() => hasuraError('invalid-jwt', 'Could not verify JWT: JWTExpired'));
+    const logged = mock.method(console, 'error', () => {});
+    try {
+      await assert.rejects(
+        userResolvers.Query.users(null, {}, signedIn),
+        withCode('UNAUTHENTICATED')
+      );
+    } finally {
+      logged.mock.restore();
+    }
+  });
 });
 
 describe('user mutations enforce ownership', () => {
@@ -83,7 +114,6 @@ describe('user mutations enforce ownership', () => {
   before(async () => {
     hasura = await startHasuraStub();
     process.env.HASURA_GRAPHQL_ENDPOINT = hasura.url;
-    process.env.HASURA_GRAPHQL_ADMIN_SECRET = 'test-secret';
     hasura.respond((body: HasuraRequest) => {
       if (body.query.includes('update_users_by_pk'))
         return { data: { update_users_by_pk: mutationResult } };
@@ -103,6 +133,7 @@ describe('user mutations enforce ownership', () => {
 
   beforeEach(() => {
     hasura.requests.length = 0;
+    hasura.headers.length = 0;
     existing = A;
     events = 0;
     rsvps = 0;
@@ -124,7 +155,18 @@ describe('user mutations enforce ownership', () => {
     assert.deepEqual(mutations()[0].variables, { id: A, _set: { username: 'new' } });
   });
 
-  test("another user's account gives FORBIDDEN and no mutation is sent (AC8)", async () => {
+  test("another user's account gives NOT_FOUND and no mutation is sent", async () => {
+    // Hasura only returns the caller's own row, so B's account is not found for A.
+    existing = null;
+    await assert.rejects(
+      updateUser(null, { id: B, username: 'x' }, asA),
+      withCode('NOT_FOUND', /^User not found$/)
+    );
+    await assert.rejects(deleteUser(null, { id: B }, asA), withCode('NOT_FOUND'));
+    assert.equal(mutations().length, 0);
+  });
+
+  test("if the lookup returned another user's row, the owner check still gives FORBIDDEN", async () => {
     existing = B;
     await assert.rejects(updateUser(null, { id: B, username: 'x' }, asA), withCode('FORBIDDEN'));
     await assert.rejects(deleteUser(null, { id: B }, asA), withCode('FORBIDDEN'));
@@ -203,5 +245,17 @@ describe('user mutations enforce ownership', () => {
       await assert.rejects(deleteUser(null, { id: A }, context), withCode('UNAUTHENTICATED'));
     }
     assert.equal(hasura.requests.length, 0);
+  });
+
+  test("updateUser and deleteUser forward the caller's JWT and no admin secret", async () => {
+    await updateUser(null, { id: A, username: 'new' }, asA);
+    await deleteUser(null, { id: A }, asA);
+
+    // lookup + update, lookup + delete
+    assert.equal(hasura.headers.length, 4);
+    for (const headers of hasura.headers) {
+      assert.equal(headers.authorization, `Bearer ${tokenOf(A)}`);
+      assert.equal(headers['x-hasura-admin-secret'], undefined);
+    }
   });
 });

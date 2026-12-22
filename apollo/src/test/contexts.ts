@@ -5,8 +5,13 @@ export const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 export const B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 export const UNKNOWN = '00000000-0000-4000-8000-000000000000';
 
+// Stand-in for the JWT the client sent. The Hasura stub does not verify it, so an opaque string
+// per user is enough to check which token a request forwarded.
+export const tokenOf = (id: string) => `token-${id}`;
+
 export const as = (id: string) => ({
   user: { sub: id, 'https://hasura.io/jwt/claims': { 'x-hasura-user-id': id } },
+  token: tokenOf(id),
 });
 
 export const asA = as(A);
