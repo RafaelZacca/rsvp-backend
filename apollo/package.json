@@ -8,10 +8,10 @@
     "start": "ts-node src/index.ts",
     "build": "tsc",
     "test": "node --require ts-node/register --test 'src/**/*.test.ts'",
-    "compose:up": "docker compose -f ../docker-compose.yml up -d --build",
+    "compose:up": "docker compose -f ../docker-compose.yml up -d --build --wait",
     "compose:down": "docker compose -f ../docker-compose.yml down",
     "compose:logs": "docker compose -f ../docker-compose.yml logs -f --tail=100",
-    "compose:reset": "docker compose -f ../docker-compose.yml down -v && docker compose -f ../docker-compose.yml up -d --build",
+    "compose:reset": "docker compose -f ../docker-compose.yml down -v && docker compose -f ../docker-compose.yml up -d --build --wait",
     "hasura:console": "hasura console --project ../hasura --envfile ../.env",
     "hasura:migrate": "hasura migrate apply --all-databases --project ../hasura --envfile ../.env && hasura metadata apply --project ../hasura --envfile ../.env"
   },

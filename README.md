@@ -110,10 +110,10 @@ Apollo scripts (`apollo/package.json`, run from `apollo/`):
 | `npm test`                 | Run the unit tests with Node's built-in test runner      |
 | `npm run lint`             | Run ESLint                                               |
 | `npm run format`           | Format code using Prettier                               |
-| `npm run compose:up`       | Build and start the whole stack (root `docker-compose.yml`) |
+| `npm run compose:up`       | Build and start the whole stack and wait until all services are healthy (root `docker-compose.yml`) |
 | `npm run compose:down`     | Stop the stack                                           |
 | `npm run compose:logs`     | Follow logs from all services                            |
-| `npm run compose:reset`    | Stop, wipe volumes and start again                       |
+| `npm run compose:reset`    | Stop, wipe volumes, start again and wait until all services are healthy |
 | `npm run hasura:console`   | Open the Hasura console with the Hasura CLI (installed separately) |
 | `npm run hasura:migrate`   | Apply migrations and metadata by hand with the Hasura CLI |
 
