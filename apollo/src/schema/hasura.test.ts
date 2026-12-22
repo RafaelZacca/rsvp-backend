@@ -1,0 +1,157 @@
+import { after, before, beforeEach, describe, mock, test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'http';
+import { AddressInfo } from 'net';
+import { callHasura } from './hasura';
+import { HasuraStub, hasuraError, startHasuraStub } from '../test/hasuraStub';
+
+describe('callHasura', () => {
+  let hasura: HasuraStub;
+
+  before(async () => {
+    hasura = await startHasuraStub();
+    process.env.HASURA_GRAPHQL_ENDPOINT = hasura.url;
+    process.env.HASURA_GRAPHQL_ADMIN_SECRET = 'test-secret';
+  });
+
+  beforeEach(() => {
+    hasura.requests.length = 0;
+  });
+
+  after(async () => {
+    await hasura.close();
+  });
+
+  test('sends the query and variables and returns data', async () => {
+    hasura.respond(() => ({ data: { events: [{ id: 'e1' }] } }));
+
+    const data = await callHasura<{ events: { id: string }[] }>('query Q($id: uuid!) { x }', {
+      id: 'e1',
+    });
+
+    assert.deepEqual(data, { events: [{ id: 'e1' }] });
+    assert.deepEqual(hasura.requests, [
+      { query: 'query Q($id: uuid!) { x }', variables: { id: 'e1' } },
+    ]);
+  });
+
+  test('sends the admin secret header', async () => {
+    let headers: http.IncomingHttpHeaders = {};
+    const server = http.createServer((req, res) => {
+      headers = req.headers;
+      req.resume();
+      req.on('end', () => res.end(JSON.stringify({ data: {} })));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const endpoint = process.env.HASURA_GRAPHQL_ENDPOINT;
+    process.env.HASURA_GRAPHQL_ENDPOINT = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    try {
+      await callHasura('query { x }');
+    } finally {
+      process.env.HASURA_GRAPHQL_ENDPOINT = endpoint;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    assert.equal(headers['x-hasura-admin-secret'], 'test-secret');
+    assert.equal(headers['content-type'], 'application/json');
+  });
+
+  test('data-exception becomes BAD_USER_INPUT with the Hasura message', async () => {
+    const message = 'invalid input syntax for type uuid: "abc"';
+    hasura.respond(() => hasuraError('data-exception', message));
+
+    await assert.rejects(callHasura('query { x }'), (err: any) => {
+      assert.equal(err.extensions.code, 'BAD_USER_INPUT');
+      assert.equal(err.message, message);
+      return true;
+    });
+  });
+
+  test('constraint-violation becomes CONFLICT', async () => {
+    hasura.respond(() =>
+      hasuraError('constraint-violation', 'Foreign key violation. update or delete on table ...')
+    );
+
+    await assert.rejects(callHasura('mutation { x }'), (err: any) => {
+      assert.equal(err.extensions.code, 'CONFLICT');
+      assert.equal(err.message, 'Conflicts with existing data');
+      return true;
+    });
+  });
+
+  test('a Not-NULL constraint-violation becomes BAD_USER_INPUT naming the column', async () => {
+    // Message as Hasura v2.40 reports an insert that leaves a NOT NULL column without a value.
+    hasura.respond(() =>
+      hasuraError(
+        'constraint-violation',
+        'Not-NULL violation. null value in column "username" of relation "users" violates not-null constraint'
+      )
+    );
+
+    await assert.rejects(callHasura('mutation { x }'), (err: any) => {
+      assert.equal(err.extensions.code, 'BAD_USER_INPUT');
+      assert.equal(err.message, 'username cannot be null');
+      return true;
+    });
+  });
+
+  for (const [label, body] of [
+    ['an unknown error code', hasuraError('validation-failed', 'field "x" not found')],
+    ['an empty body', {}],
+    ['null data', { data: null }],
+  ] as const) {
+    test(`${label} gives a generic error, never a TypeError`, async () => {
+      hasura.respond(() => body);
+
+      await assert.rejects(callHasura('query { x }'), (err: any) => {
+        assert.ok(!(err instanceof TypeError));
+        assert.equal(err.message, 'Hasura request failed');
+        return true;
+      });
+    });
+  }
+
+  test('a body that is not JSON gives a generic error', async () => {
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => res.end('<html>bad gateway</html>'));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const endpoint = process.env.HASURA_GRAPHQL_ENDPOINT;
+    process.env.HASURA_GRAPHQL_ENDPOINT = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    try {
+      await assert.rejects(callHasura('query { x }'), (err: any) => {
+        assert.ok(!(err instanceof TypeError));
+        assert.equal(err.message, 'Hasura request failed');
+        return true;
+      });
+    } finally {
+      process.env.HASURA_GRAPHQL_ENDPOINT = endpoint;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  test('an unreachable Hasura gives a generic error and logs the cause', async () => {
+    // Take a free port and close it again, so the request is refused.
+    const closed = http.createServer();
+    await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+    const { port } = closed.address() as AddressInfo;
+    await new Promise<void>((resolve) => closed.close(() => resolve()));
+
+    const endpoint = process.env.HASURA_GRAPHQL_ENDPOINT;
+    process.env.HASURA_GRAPHQL_ENDPOINT = `http://127.0.0.1:${port}/v1/graphql`;
+    const logged = mock.method(console, 'error', () => {});
+    try {
+      await assert.rejects(callHasura('query { x }'), (err: any) => {
+        assert.equal(err.message, 'Hasura request failed');
+        assert.ok(!(err instanceof TypeError));
+        return true;
+      });
+    } finally {
+      logged.mock.restore();
+      process.env.HASURA_GRAPHQL_ENDPOINT = endpoint;
+    }
+
+    assert.ok(logged.mock.calls.some((call) => /ECONNREFUSED/.test(call.arguments.join(' '))));
+  });
+});

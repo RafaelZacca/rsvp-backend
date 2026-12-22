@@ -1,38 +1,83 @@
 import { AuthenticationError } from 'apollo-server';
 import fetch from 'cross-fetch';
+import { callHasura } from '../hasura';
+import {
+  assertNotNull,
+  assertNotReferenced,
+  assertOwner,
+  assertUuid,
+  getCallerId,
+  notFound,
+} from '../ownership';
 
-// Exporting this exceptionally because we will reuse this on the OAuth flow.
+// Internal: used by the OAuth callback to sign up a new user. Not exposed in the GraphQL schema.
 export const createUser = async (
   _: any,
   args: { username: string; email?: string; external_id?: string }
 ) => {
-  const res = await fetch(process.env.HASURA_GRAPHQL_ENDPOINT!, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-hasura-admin-secret': process.env.HASURA_GRAPHQL_ADMIN_SECRET!,
-    },
-    body: JSON.stringify({
-      query: `
-        mutation CreateUser($username: String!, $email: String, $external_id: String) {
-          insert_users_one(object: {
-            username: $username,
-            email: $email,
-            external_id: $external_id
-          }) {
-            id
-            username
-            email
-            external_id
+  const data = await callHasura<{ insert_users_one: any }>(
+    `
+      mutation CreateUser($username: String!, $email: String, $external_id: String) {
+        insert_users_one(object: {
+          username: $username,
+          email: $email,
+          external_id: $external_id
+        }) {
+          id
+          username
+          email
+          external_id
+        }
+      }
+    `,
+    args
+  );
+
+  return data.insert_users_one;
+};
+
+const REFERENCE_COUNTS = `
+        events_aggregate(where: { creator_id: { _eq: $id } }) {
+          aggregate {
+            count
           }
         }
-      `,
-      variables: args,
-    }),
-  });
+        rsvps_aggregate(where: { user_id: { _eq: $id } }) {
+          aggregate {
+            count
+          }
+        }`;
 
-  const { data } = await res.json();
-  return data.insert_users_one;
+type Count = { aggregate: { count: number } };
+
+// Throws NOT_FOUND or FORBIDDEN unless the account is the caller's own. With `withReferences`,
+// the same lookup also returns how many events and RSVPs still reference the user.
+const assertAccountOwner = async (
+  id: string,
+  callerId: string,
+  withReferences = false
+): Promise<{ events: number; rsvps: number }> => {
+  const data = await callHasura<{
+    users_by_pk: { id: string } | null;
+    events_aggregate?: Count;
+    rsvps_aggregate?: Count;
+  }>(
+    `
+      query UserOwner($id: uuid!) {
+        users_by_pk(id: $id) {
+          id
+        }${withReferences ? REFERENCE_COUNTS : ''}
+      }
+    `,
+    { id }
+  );
+
+  if (!data.users_by_pk) throw notFound('User');
+  assertOwner(data.users_by_pk.id, callerId, 'You can only change your own account');
+  return {
+    events: data.events_aggregate?.aggregate.count ?? 0,
+    rsvps: data.rsvps_aggregate?.aggregate.count ?? 0,
+  };
 };
 
 export const userResolvers = {
@@ -72,75 +117,70 @@ export const userResolvers = {
   },
 
   Mutation: {
-    createUser,
     updateUser: async (
       _: any,
       args: {
         id: string;
         username?: string;
         email?: string;
-        external_id?: string;
       },
       context: any
     ) => {
-      if (!context.user) throw new AuthenticationError('Not authenticated');
-
+      const callerId = getCallerId(context);
       const { id, ...fieldsToUpdate } = args;
+      assertUuid(id, 'id');
+      assertNotNull(fieldsToUpdate, ['username']);
 
-      const res = await fetch(process.env.HASURA_GRAPHQL_ENDPOINT!, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-hasura-admin-secret': process.env.HASURA_GRAPHQL_ADMIN_SECRET!,
-        },
-        body: JSON.stringify({
-          query: `
-            mutation UpdateUser($id: uuid!, $_set: users_set_input!) {
-              update_users_by_pk(pk_columns: { id: $id }, _set: $_set) {
-                id
-                username
-                email
-                external_id
-              }
+      await assertAccountOwner(id, callerId);
+
+      const data = await callHasura<{ update_users_by_pk: any }>(
+        `
+          mutation UpdateUser($id: uuid!, $_set: users_set_input!) {
+            update_users_by_pk(pk_columns: { id: $id }, _set: $_set) {
+              id
+              username
+              email
+              external_id
             }
-          `,
-          variables: {
-            id,
-            _set: fieldsToUpdate,
-          },
-        }),
-      });
+          }
+        `,
+        {
+          id,
+          _set: fieldsToUpdate,
+        }
+      );
 
-      const { data } = await res.json();
+      if (!data.update_users_by_pk) throw notFound('User');
       return data.update_users_by_pk;
     },
 
     deleteUser: async (_: any, args: { id: string }, context: any) => {
-      if (!context.user) throw new AuthenticationError('Not authenticated');
+      const callerId = getCallerId(context);
+      assertUuid(args.id, 'id');
 
-      const res = await fetch(process.env.HASURA_GRAPHQL_ENDPOINT!, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-hasura-admin-secret': process.env.HASURA_GRAPHQL_ADMIN_SECRET!,
-        },
-        body: JSON.stringify({
-          query: `
-            mutation DeleteUser($id: uuid!) {
-              delete_users_by_pk(id: $id) {
-                id
-                username
-                email
-              }
+      const { events, rsvps } = await assertAccountOwner(args.id, callerId, true);
+      assertNotReferenced('User', [
+        [events, 'event'],
+        [rsvps, 'RSVP'],
+      ]);
+
+      const data = await callHasura<{ delete_users_by_pk: any }>(
+        `
+          mutation DeleteUser($id: uuid!) {
+            delete_users_by_pk(id: $id) {
+              id
+              username
+              email
+              external_id
             }
-          `,
-          variables: {
-            id: args.id,
-          },
-        }),
-      });
+          }
+        `,
+        {
+          id: args.id,
+        }
+      );
 
-      const { data } = await res.json();
+      if (!data.delete_users_by_pk) throw notFound('User');
       return data.delete_users_by_pk;
     },
   },

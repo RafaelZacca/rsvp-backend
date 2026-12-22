@@ -52,3 +52,8 @@ export const startHasuraStub = async (): Promise<HasuraStub> => {
       ),
   };
 };
+
+// Error body in the shape Hasura v2 returns, e.g. hasuraError('data-exception', 'invalid input ...').
+export const hasuraError = (code: string, message: string) => ({
+  errors: [{ message, extensions: { path: '$', code } }],
+});

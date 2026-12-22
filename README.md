@@ -127,11 +127,32 @@ Apollo scripts (`apollo/package.json`, run from `apollo/`):
    - Signs a **JWT token** with the internal `user.id`
 4. JWT token is returned for frontend to use
 
+If a step fails, the callback answers with a JSON body `{ "error": "..." }` and logs the cause on the server: `400` when the authorization code is missing, invalid or expired, and `502` when Microsoft or Hasura fails or can't be reached (for example, Microsoft rejects the app's client secret or throttles the request) or the account can't be created.
+
 **Authorization header format for GraphQL requests:**
 
 ```
 Authorization: Bearer <your-token>
 ```
+
+## 🛡️ Who Can Change What
+
+Mutations act as the signed-in user, identified by the `x-hasura-user-id` claim of the JWT:
+
+- **Events** can be updated or deleted only by the user who created them.
+- **RSVPs** are always created for the caller (`createRsvp(event_id, status)` has no `user_id` argument), and can be updated or deleted only by that attendee. The event's creator cannot change other people's RSVPs.
+- **Accounts** can be updated (`username`, `email`) or deleted only by their owner. Users are created only through the Microsoft sign-in flow, so there is no `createUser` mutation, and `external_id` is set only by that flow.
+- An event that still has RSVPs, or an account that still has events or RSVPs, cannot be deleted. Delete those first.
+
+Errors carry one of these codes in `extensions.code`:
+
+| Code               | When                                                         |
+|--------------------|--------------------------------------------------------------|
+| `UNAUTHENTICATED`  | No token, an invalid or expired token, or a token without a user id |
+| `FORBIDDEN`        | The record exists but belongs to another user                |
+| `NOT_FOUND`        | No record with that id                                       |
+| `BAD_USER_INPUT`   | A malformed id (ids are UUIDs), `null` for a required field (`title`, `date`, `username`), or another invalid value |
+| `CONFLICT`         | The record is still referenced by other records, or the change conflicts with existing data |
 
 ## 📬 Example GraphQL Query
 
