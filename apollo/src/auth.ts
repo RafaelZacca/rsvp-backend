@@ -115,11 +115,13 @@ router.get(
     // admin access.
     const userResult = await step(
       () =>
-        callHasuraAsAdmin<{ users: { id: string; email?: string | null; username?: string }[] }>(
+        callHasuraAsAdmin<{ users: { id: string; email: string | null; username: string }[] }>(
           `
             query GetUserByExternalId($external_id: String!) {
               users(where: { external_id: { _eq: $external_id } }) {
                 id
+                email
+                username
               }
             }
           `,
