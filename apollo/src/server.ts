@@ -8,7 +8,7 @@ import {
 import { typeDefs, resolvers } from './schema';
 import dotenv from 'dotenv';
 import authRouter from './auth';
-import jwt from 'jsonwebtoken';
+import { buildContext } from './context';
 import { getApolloConfig } from './config';
 import type { Lifecycle } from './lifecycle';
 
@@ -31,19 +31,7 @@ const server = new ApolloServer({
       ? ApolloServerPluginLandingPageLocalDefault()
       : ApolloServerPluginLandingPageDisabled(),
   ],
-  context: ({ req }) => {
-    const auth = req.headers.authorization || '';
-    const token = auth.replace('Bearer ', '');
-
-    if (!token) return {};
-
-    try {
-      const user = jwt.verify(token, process.env.JWT_SECRET!);
-      return { user, token };
-    } catch {
-      return {}; // invalid token, no user
-    }
-  },
+  context: buildContext,
 });
 
 export async function start(lifecycle: Pick<Lifecycle, 'setStopper'>) {
