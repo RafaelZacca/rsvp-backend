@@ -86,9 +86,9 @@ export const eventResolvers = {
       _: unknown,
       args: {
         title: string;
-        description?: string;
+        description?: string | null;
         date: string;
-        location?: string;
+        location?: string | null;
       },
       context: ResolverContext
     ) => {

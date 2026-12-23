@@ -171,6 +171,22 @@ describe('event resolvers', () => {
     assert.equal(hasura.headers[0].authorization, `Bearer ${tokenOf(A)}`);
   });
 
+  test('createEvent passes an explicit null description and location through', async () => {
+    const created = await createEvent(
+      null,
+      { title: 't', date: '2026-01-01', description: null, location: null },
+      asA
+    );
+
+    assert.deepEqual(created, row);
+    assert.deepEqual(mutations()[0].variables, {
+      title: 't',
+      date: '2026-01-01',
+      description: null,
+      location: null,
+    });
+  });
+
   test('events returns the rows Hasura returns for the caller', async () => {
     const result = await events(null, {}, asA);
 
