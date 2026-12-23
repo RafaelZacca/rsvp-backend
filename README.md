@@ -55,7 +55,7 @@ docker compose up -d --build --wait
 | Service  | URL                                        | Notes                                              |
 |----------|--------------------------------------------|----------------------------------------------------|
 | Postgres | `localhost:15432`                          | User, password and database from `.env`            |
-| Hasura   | `http://localhost:8080`                    | Console and API; admin secret is `HASURA_GRAPHQL_ADMIN_SECRET` in `.env` |
+| Hasura   | `http://localhost:8080`                    | Console and API; admin secret is `HASURA_GRAPHQL_ADMIN_SECRET` in `.env`. API requests need a user JWT (see [How Hasura enforces it](#how-hasura-enforces-it)) |
 | Apollo   | `http://localhost:4000/graphql`            | Public GraphQL API; health at `/.well-known/apollo/server-health` |
 
 Postgres and Hasura are published on `127.0.0.1` only, because `.env.example` ships well-known local credentials and the Hasura admin API is protected only by that secret. They are not reachable from other machines on your network. Apollo is published on all interfaces.
@@ -149,10 +149,25 @@ Errors carry one of these codes in `extensions.code`:
 | Code               | When                                                         |
 |--------------------|--------------------------------------------------------------|
 | `UNAUTHENTICATED`  | No token, an invalid or expired token, or a token without a user id |
-| `FORBIDDEN`        | The record exists but belongs to another user                |
-| `NOT_FOUND`        | No record with that id                                       |
+| `FORBIDDEN`        | The record is visible to you but belongs to another user (another user's event, or another user's RSVP on your event) |
+| `NOT_FOUND`        | No record with that id, or one you can't see (another user's account, or an RSVP on an event you neither attend nor created) |
 | `BAD_USER_INPUT`   | A malformed id (ids are UUIDs), `null` for a required field (`title`, `date`, `username`), or another invalid value |
 | `CONFLICT`         | The record is still referenced by other records, or the change conflicts with existing data |
+
+### How Hasura enforces it
+
+Apollo checks these rules itself, and Hasura enforces them again. Every GraphQL request reaches Hasura with the caller's own JWT (`Authorization: Bearer …`), so it runs under Hasura's `user` role with the permissions in `hasura/metadata/databases/default/tables/`:
+
+| Table    | The `user` role can read                                   | The `user` role can change                                  |
+|----------|------------------------------------------------------------|-------------------------------------------------------------|
+| `events` | All events                                                 | Create events (`creator_id` is set from the token); update and delete only events it created |
+| `rsvps`  | Its own RSVPs, and the RSVPs on events it created          | Create RSVPs (`user_id` is set from the token); update the `status` of, and delete, only its own RSVPs |
+| `users`  | Only its own account (`id`, `username`, `email`, `external_id`) | Update `username` and `email`, and delete, only its own account; it cannot create accounts |
+
+- `users.password` is not exposed to the `user` role at all.
+- Requests without a valid JWT get no data from Hasura: there is no anonymous role.
+- The admin secret is used only by the sign-in flow (`callHasuraAsAdmin` in `apollo/src/auth.ts`), which runs before the caller has a JWT and has to find or create the account.
+- Hasura verifies the tokens Apollo signs, so the `key` in `HASURA_GRAPHQL_JWT_SECRET` must equal `JWT_SECRET`. If they differ, sign-in still works but every GraphQL request answers `UNAUTHENTICATED`, and Apollo logs Hasura's `invalid-jwt` error.
 
 ## 📬 Example GraphQL Query
 
