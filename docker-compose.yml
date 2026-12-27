@@ -63,6 +63,7 @@ services:
     environment:
       # In-network URL; host-mode development uses apollo/.env instead
       HASURA_GRAPHQL_ENDPOINT: http://hasura:8080/v1/graphql
+      # Used only by the sign-in flow (auth.ts); user requests send the caller's JWT
       HASURA_GRAPHQL_ADMIN_SECRET: ${HASURA_GRAPHQL_ADMIN_SECRET}
       JWT_SECRET: ${JWT_SECRET}
       MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID}

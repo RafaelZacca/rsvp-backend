@@ -1,5 +1,3 @@
-import { AuthenticationError } from 'apollo-server';
-import fetch from 'cross-fetch';
 import { callHasura } from '../hasura';
 import { assertOwner, assertUuid, getCallerId, notFound, ResolverContext } from '../ownership';
 
@@ -7,8 +5,13 @@ import { assertOwner, assertUuid, getCallerId, notFound, ResolverContext } from 
 type RsvpRow = { id: string; user_id: string; event_id: string; status: string };
 
 // Throws NOT_FOUND or FORBIDDEN unless the caller is the RSVP's attendee.
-const assertRsvpOwner = async (id: string, callerId: string): Promise<void> => {
+const assertRsvpOwner = async (
+  context: ResolverContext,
+  id: string,
+  callerId: string
+): Promise<void> => {
   const data = await callHasura<{ rsvps_by_pk: { user_id: string } | null }>(
+    context,
     `
       query RsvpOwner($id: uuid!) {
         rsvps_by_pk(id: $id) {
@@ -26,36 +29,23 @@ const assertRsvpOwner = async (id: string, callerId: string): Promise<void> => {
 export const rsvpResolvers = {
   Query: {
     rsvps: async (_: unknown, __: unknown, context: ResolverContext) => {
-      if (!context.user) throw new AuthenticationError('Not authenticated');
+      getCallerId(context);
 
-      const res = await fetch(process.env.HASURA_GRAPHQL_ENDPOINT!, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-hasura-admin-secret': process.env.HASURA_GRAPHQL_ADMIN_SECRET!,
-        },
-        body: JSON.stringify({
-          query: `
-            query {
-              rsvps {
-                id
-                user_id
-                event_id
-                status
-              }
+      const data = await callHasura<{ rsvps: RsvpRow[] }>(
+        context,
+        `
+          query Rsvps {
+            rsvps {
+              id
+              user_id
+              event_id
+              status
             }
-          `,
-        }),
-      });
+          }
+        `
+      );
 
-      const json = await res.json();
-
-      if (!json.data || !json.data.rsvps) {
-        console.error('Hasura response error:', JSON.stringify(json, null, 2));
-        throw new Error('Failed to fetch rsvps');
-      }
-
-      return json.data.rsvps;
+      return data.rsvps;
     },
   },
 
@@ -65,11 +55,13 @@ export const rsvpResolvers = {
       args: { event_id: string; status: string },
       context: ResolverContext
     ) => {
-      const user_id = getCallerId(context);
+      // Hasura sets user_id from the caller's token (column preset).
+      getCallerId(context);
       const { event_id, status } = args;
       assertUuid(event_id, 'event_id');
 
       const lookup = await callHasura<{ events_by_pk: { id: string } | null }>(
+        context,
         `
           query RsvpEvent($event_id: uuid!) {
             events_by_pk(id: $event_id) {
@@ -82,10 +74,10 @@ export const rsvpResolvers = {
       if (!lookup.events_by_pk) throw notFound('Event');
 
       const data = await callHasura<{ insert_rsvps_one: RsvpRow }>(
+        context,
         `
-          mutation CreateRsvp($user_id: uuid!, $event_id: uuid!, $status: String!) {
+          mutation CreateRsvp($event_id: uuid!, $status: String!) {
             insert_rsvps_one(object: {
-              user_id: $user_id,
               event_id: $event_id,
               status: $status
             }) {
@@ -96,7 +88,7 @@ export const rsvpResolvers = {
             }
           }
         `,
-        { user_id, event_id, status }
+        { event_id, status }
       );
 
       return data.insert_rsvps_one;
@@ -110,9 +102,10 @@ export const rsvpResolvers = {
       const callerId = getCallerId(context);
       assertUuid(args.id, 'id');
 
-      await assertRsvpOwner(args.id, callerId);
+      await assertRsvpOwner(context, args.id, callerId);
 
       const data = await callHasura<{ update_rsvps_by_pk: RsvpRow | null }>(
+        context,
         `
           mutation UpdateRsvp($id: uuid!, $status: String!) {
             update_rsvps_by_pk(pk_columns: { id: $id }, _set: { status: $status }) {
@@ -134,9 +127,10 @@ export const rsvpResolvers = {
       const callerId = getCallerId(context);
       assertUuid(args.id, 'id');
 
-      await assertRsvpOwner(args.id, callerId);
+      await assertRsvpOwner(context, args.id, callerId);
 
       const data = await callHasura<{ delete_rsvps_by_pk: RsvpRow | null }>(
+        context,
         `
           mutation DeleteRsvp($id: uuid!) {
             delete_rsvps_by_pk(id: $id) {

@@ -7,14 +7,17 @@ export type Responder = (body: HasuraRequest) => object;
 export type HasuraStub = {
   url: string;
   requests: HasuraRequest[];
+  // Headers of each request, in the same order as `requests`.
+  headers: http.IncomingHttpHeaders[];
   respond: (responder: Responder) => void;
   close: () => Promise<void>;
 };
 
-// Minimal stand-in for Hasura's GraphQL endpoint: records every request body and
-// answers with whatever the current responder returns.
+// Minimal stand-in for Hasura's GraphQL endpoint: records every request body and its headers,
+// and answers with whatever the current responder returns.
 export const startHasuraStub = async (): Promise<HasuraStub> => {
   const requests: HasuraRequest[] = [];
+  const headers: http.IncomingHttpHeaders[] = [];
   let responder: Responder = () => ({ data: {} });
 
   const server = http.createServer((req, res) => {
@@ -32,6 +35,7 @@ export const startHasuraStub = async (): Promise<HasuraStub> => {
         return;
       }
       requests.push(body);
+      headers.push(req.headers);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(responder(body)));
     });
@@ -43,6 +47,7 @@ export const startHasuraStub = async (): Promise<HasuraStub> => {
   return {
     url: `http://127.0.0.1:${port}/v1/graphql`,
     requests,
+    headers,
     respond: (next) => {
       responder = next;
     },

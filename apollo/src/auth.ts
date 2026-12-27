@@ -2,13 +2,47 @@ import { Router } from 'express';
 import axios from 'axios';
 import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
-import { createUser } from './schema/user/user.resolvers';
-import { callHasura } from './schema/hasura';
+import { callHasuraAsAdmin } from './schema/hasura';
 import { HttpError, asyncHandler, errorHandler } from './http';
 
 dotenv.config();
 
 const router = Router();
+
+// Signs up a new user. Not exposed in the GraphQL schema: only the OAuth callback below creates
+// accounts.
+const createUser = async (args: {
+  username: string;
+  email?: string | null;
+  external_id?: string | null;
+}) => {
+  const data = await callHasuraAsAdmin<{
+    insert_users_one: {
+      id: string;
+      username: string;
+      email: string | null;
+      external_id: string | null;
+    };
+  }>(
+    `
+      mutation CreateUser($username: String!, $email: String, $external_id: String) {
+        insert_users_one(object: {
+          username: $username,
+          email: $email,
+          external_id: $external_id
+        }) {
+          id
+          username
+          email
+          external_id
+        }
+      }
+    `,
+    args
+  );
+
+  return data.insert_users_one;
+};
 
 router.get('/auth/microsoft', (req, res) => {
   const params = new URLSearchParams({
@@ -77,13 +111,17 @@ router.get(
 
     const msUser = userRes.data;
 
+    // Sign-in runs before the caller has a JWT, so this flow is the only one that uses Hasura's
+    // admin access.
     const userResult = await step(
       () =>
-        callHasura<{ users: { id: string; email?: string | null; username?: string }[] }>(
+        callHasuraAsAdmin<{ users: { id: string; email: string | null; username: string }[] }>(
           `
             query GetUserByExternalId($external_id: String!) {
               users(where: { external_id: { _eq: $external_id } }) {
                 id
+                email
+                username
               }
             }
           `,
@@ -97,7 +135,7 @@ router.get(
     if (!user) {
       user = await step(
         () =>
-          createUser(null, {
+          createUser({
             username: msUser.displayName || msUser.userPrincipalName,
             email: msUser.mail || msUser.userPrincipalName,
             external_id: msUser.id,

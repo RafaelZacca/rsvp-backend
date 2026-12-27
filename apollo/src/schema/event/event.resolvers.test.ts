@@ -1,8 +1,8 @@
-import { after, before, beforeEach, describe, test } from 'node:test';
+import { after, before, beforeEach, describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { eventResolvers } from './event.resolvers';
-import { HasuraRequest, HasuraStub, startHasuraStub } from '../../test/hasuraStub';
-import { A, UNKNOWN, asA, asB, withCode } from '../../test/contexts';
+import { HasuraRequest, HasuraStub, hasuraError, startHasuraStub } from '../../test/hasuraStub';
+import { A, UNKNOWN, asA, asB, tokenOf, withCode } from '../../test/contexts';
 
 const EA = 'eeeeeeee-0000-4000-8000-00000000000a';
 const row = {
@@ -13,9 +13,10 @@ const row = {
   location: null,
 };
 
+const { events } = eventResolvers.Query;
 const { createEvent, updateEvent, deleteEvent } = eventResolvers.Mutation;
 
-describe('event mutations enforce ownership', () => {
+describe('event resolvers', () => {
   let hasura: HasuraStub;
   // Lookup result for EA; null means it does not exist.
   let owner: string | null;
@@ -25,33 +26,41 @@ describe('event mutations enforce ownership', () => {
   const mutations = () =>
     hasura.requests.filter((r) => /(insert|update|delete)_events/.test(r.query));
 
+  // Answers like Hasura would for the current owner, RSVP count and mutation result. A set
+  // `failure` is returned for every request instead.
+  let failure: object | null;
+  const responder = (body: HasuraRequest) => {
+    if (failure) return failure;
+    if (body.query.includes('insert_events_one')) return { data: { insert_events_one: row } };
+    if (body.query.includes('update_events_by_pk'))
+      return { data: { update_events_by_pk: mutationResult } };
+    if (body.query.includes('delete_events_by_pk'))
+      return { data: { delete_events_by_pk: mutationResult } };
+    if (body.query.includes('events_by_pk')) {
+      const data: Record<string, unknown> = {
+        events_by_pk: owner ? { creator_id: owner } : null,
+      };
+      if (body.query.includes('rsvps_aggregate'))
+        data.rsvps_aggregate = { aggregate: { count: rsvpCount } };
+      return { data };
+    }
+    if (body.query.includes('events {')) return { data: { events: [row] } };
+    return { errors: [{ message: 'unexpected query' }] };
+  };
+
   before(async () => {
     hasura = await startHasuraStub();
     process.env.HASURA_GRAPHQL_ENDPOINT = hasura.url;
-    process.env.HASURA_GRAPHQL_ADMIN_SECRET = 'test-secret';
-    hasura.respond((body: HasuraRequest) => {
-      if (body.query.includes('insert_events_one')) return { data: { insert_events_one: row } };
-      if (body.query.includes('update_events_by_pk'))
-        return { data: { update_events_by_pk: mutationResult } };
-      if (body.query.includes('delete_events_by_pk'))
-        return { data: { delete_events_by_pk: mutationResult } };
-      if (body.query.includes('events_by_pk')) {
-        const data: Record<string, unknown> = {
-          events_by_pk: owner ? { creator_id: owner } : null,
-        };
-        if (body.query.includes('rsvps_aggregate'))
-          data.rsvps_aggregate = { aggregate: { count: rsvpCount } };
-        return { data };
-      }
-      return { errors: [{ message: 'unexpected query' }] };
-    });
+    hasura.respond(responder);
   });
 
   beforeEach(() => {
     hasura.requests.length = 0;
+    hasura.headers.length = 0;
     owner = A;
     rsvpCount = 0;
     mutationResult = row;
+    failure = null;
   });
 
   after(async () => {
@@ -152,15 +161,71 @@ describe('event mutations enforce ownership', () => {
     assert.equal(hasura.requests.length, 0);
   });
 
-  test('createEvent records the caller from the token as creator (AC13)', async () => {
+  test("createEvent sends no creator_id: Hasura presets it from the caller's token", async () => {
     const created = await createEvent(null, { title: 't', date: '2026-01-01' }, asA);
 
     assert.deepEqual(created, row);
     assert.equal(hasura.requests.length, 1);
-    assert.deepEqual(hasura.requests[0].variables, {
+    assert.doesNotMatch(hasura.requests[0].query, /creator_id/);
+    assert.deepEqual(hasura.requests[0].variables, { title: 't', date: '2026-01-01' });
+    assert.equal(hasura.headers[0].authorization, `Bearer ${tokenOf(A)}`);
+  });
+
+  test('createEvent passes an explicit null description and location through', async () => {
+    const created = await createEvent(
+      null,
+      { title: 't', date: '2026-01-01', description: null, location: null },
+      asA
+    );
+
+    assert.deepEqual(created, row);
+    assert.deepEqual(mutations()[0].variables, {
       title: 't',
       date: '2026-01-01',
-      creator_id: A,
+      description: null,
+      location: null,
     });
+  });
+
+  test('events returns the rows Hasura returns for the caller', async () => {
+    const result = await events(null, {}, asA);
+
+    assert.deepEqual(result, [row]);
+    assert.equal(hasura.requests.length, 1);
+    assert.match(
+      hasura.requests[0].query,
+      /events \{\s+id\s+title\s+description\s+date\s+location\s+\}/
+    );
+  });
+
+  test('events without a token or user id claim gives UNAUTHENTICATED without calling Hasura', async () => {
+    for (const context of [{}, { user: { sub: 'qa' }, token: 'token-qa' }]) {
+      await assert.rejects(events(null, {}, context), withCode('UNAUTHENTICATED'));
+    }
+    assert.equal(hasura.requests.length, 0);
+  });
+
+  test('a Hasura error on events goes through the shared error mapping', async () => {
+    failure = hasuraError('invalid-jwt', 'Could not verify JWT: JWTExpired');
+    const logged = mock.method(console, 'error', () => {});
+    try {
+      await assert.rejects(events(null, {}, asA), withCode('UNAUTHENTICATED'));
+    } finally {
+      logged.mock.restore();
+    }
+  });
+
+  test("every query and mutation forwards the caller's JWT and no admin secret", async () => {
+    await events(null, {}, asA);
+    await createEvent(null, { title: 't', date: '2026-01-01' }, asA);
+    await updateEvent(null, { id: EA, title: 'x' }, asA);
+    await deleteEvent(null, { id: EA }, asA);
+
+    // events, insert, lookup + update, lookup + delete
+    assert.equal(hasura.headers.length, 6);
+    for (const headers of hasura.headers) {
+      assert.equal(headers.authorization, `Bearer ${tokenOf(A)}`);
+      assert.equal(headers['x-hasura-admin-secret'], undefined);
+    }
   });
 });

@@ -1,10 +1,11 @@
-import { after, afterEach, before, describe, mock, test } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'http';
 import { AddressInfo } from 'net';
 import util from 'util';
 import express from 'express';
 import axios from 'axios';
+import jwt from 'jsonwebtoken';
 import authRouter from './auth';
 import { HasuraStub, hasuraError, startHasuraStub } from './test/hasuraStub';
 
@@ -27,6 +28,11 @@ describe('Microsoft OAuth routes (AC8)', { timeout: 5000 }, () => {
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => server.once('listening', () => resolve()));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  beforeEach(() => {
+    hasura.requests.length = 0;
+    hasura.headers.length = 0;
   });
 
   afterEach(() => {
@@ -72,6 +78,7 @@ describe('Microsoft OAuth routes (AC8)', { timeout: 5000 }, () => {
     assert.equal(res.status, 200);
     const { token } = (await res.json()) as { token: string };
     assert.ok(token);
+    assert.equal((jwt.decode(token) as { email?: string }).email, 'new@example.com');
 
     const insert = hasura.requests.find((r) => r.query.includes('insert_users_one'));
     assert.ok(insert, 'expected a CreateUser request to Hasura');
@@ -81,6 +88,77 @@ describe('Microsoft OAuth routes (AC8)', { timeout: 5000 }, () => {
       email: 'new@example.com',
       external_id: 'ms-new',
     });
+  });
+
+  // Signs in as a Microsoft user who already has the account `stored`, and returns the decoded JWT.
+  const signInExisting = async (stored: { id: string; email: string | null; username: string }) => {
+    mock.method(axios, 'post', async () => ({ data: { access_token: 'ms-access-token' } }));
+    mock.method(axios, 'get', async () => ({
+      data: { id: 'ms-returning', displayName: 'Changed Name', mail: 'changed@example.com' },
+    }));
+    hasura.respond((body) =>
+      body.query.includes('insert_users_one')
+        ? hasuraError('validation-failed', 'a returning user must not be inserted again')
+        : // Like Hasura, answer only the fields the lookup selects.
+          { data: { users: [body.query.includes('email') ? stored : { id: stored.id }] } }
+    );
+
+    const res = await fetch(`${baseUrl}/auth/microsoft/callback?code=x`);
+    assert.equal(res.status, 200);
+    const { token } = (await res.json()) as { token: string };
+    return jwt.verify(token, 'test-jwt-secret') as {
+      sub: string;
+      email?: string;
+      'https://hasura.io/jwt/claims': Record<string, unknown>;
+    };
+  };
+
+  test('the sign-in lookup selects the stored email and username', async () => {
+    await signInExisting({ id: 'u-1', email: 'r@example.com', username: 'Returning' });
+
+    assert.equal(hasura.requests.length, 1);
+    assert.match(hasura.requests[0].query, /users\(where[\s\S]*\bid\s+email\s+username\s*\}/);
+    assert.doesNotMatch(hasura.requests[0].query, /password/);
+  });
+
+  test("a returning user's token carries their stored email", async () => {
+    const claims = await signInExisting({
+      id: 'u-1',
+      email: 'r@example.com',
+      username: 'Returning',
+    });
+
+    assert.equal(claims.sub, 'u-1');
+    assert.equal(claims.email, 'r@example.com');
+    assert.equal(claims['https://hasura.io/jwt/claims']['x-hasura-user-id'], 'u-1');
+  });
+
+  test('a returning user without an email gets their username as the email claim', async () => {
+    const claims = await signInExisting({ id: 'u-2', email: null, username: 'No Mail' });
+
+    assert.equal(claims.email, 'No Mail');
+  });
+
+  test('sign-in reaches Hasura with the admin secret, not a user token', async () => {
+    mock.method(axios, 'post', async () => ({ data: { access_token: 'ms-access-token' } }));
+    mock.method(axios, 'get', async () => ({
+      data: { id: 'ms-new', displayName: 'New User', mail: 'new@example.com' },
+    }));
+    hasura.respond((body) =>
+      body.query.includes('insert_users_one')
+        ? { data: { insert_users_one: { id: 'u-new', username: 'New User', email: null } } }
+        : { data: { users: [] } }
+    );
+
+    const res = await fetch(`${baseUrl}/auth/microsoft/callback?code=x`);
+
+    assert.equal(res.status, 200);
+    // The lookup and the sign-up insert.
+    assert.equal(hasura.headers.length, 2);
+    for (const headers of hasura.headers) {
+      assert.equal(headers['x-hasura-admin-secret'], 'test-secret');
+      assert.equal(headers.authorization, undefined);
+    }
   });
 
   // Signs in as a Microsoft user who has no account yet; `insert` is Hasura's answer to the

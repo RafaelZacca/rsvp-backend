@@ -1,3 +1,46 @@
 table:
   name: events
   schema: public
+insert_permissions:
+  - role: user
+    permission:
+      check: {}
+      set:
+        creator_id: x-hasura-User-Id
+      columns:
+        - date
+        - description
+        - location
+        - title
+select_permissions:
+  - role: user
+    permission:
+      columns:
+        - creator_id
+        - date
+        - description
+        - id
+        - location
+        - title
+      filter: {}
+      allow_aggregations: true
+update_permissions:
+  - role: user
+    permission:
+      columns:
+        - date
+        - description
+        - location
+        - title
+      filter:
+        creator_id:
+          _eq: X-Hasura-User-Id
+      check:
+        creator_id:
+          _eq: X-Hasura-User-Id
+delete_permissions:
+  - role: user
+    permission:
+      filter:
+        creator_id:
+          _eq: X-Hasura-User-Id

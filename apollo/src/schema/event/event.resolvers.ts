@@ -1,5 +1,3 @@
-import { AuthenticationError } from 'apollo-server';
-import fetch from 'cross-fetch';
 import { callHasura } from '../hasura';
 import {
   assertNotNull,
@@ -30,6 +28,7 @@ const RSVP_COUNT = `
 // Throws NOT_FOUND or FORBIDDEN unless the caller created the event. With `withRsvpCount`, the
 // same lookup also returns how many RSVPs still reference the event (0 otherwise).
 const assertEventOwner = async (
+  context: ResolverContext,
   id: string,
   callerId: string,
   withRsvpCount = false
@@ -38,6 +37,7 @@ const assertEventOwner = async (
     events_by_pk: { creator_id: string } | null;
     rsvps_aggregate?: { aggregate: { count: number } };
   }>(
+    context,
     `
       query EventOwner($id: uuid!) {
         events_by_pk(id: $id) {
@@ -60,37 +60,24 @@ const assertEventOwner = async (
 export const eventResolvers = {
   Query: {
     events: async (_: unknown, __: unknown, context: ResolverContext) => {
-      if (!context.user) throw new AuthenticationError('Not authenticated');
+      getCallerId(context);
 
-      const res = await fetch(process.env.HASURA_GRAPHQL_ENDPOINT!, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-hasura-admin-secret': process.env.HASURA_GRAPHQL_ADMIN_SECRET!,
-        },
-        body: JSON.stringify({
-          query: `
-            query {
-              events {
-                id
-                title
-                description
-                date
-                location
-              }
+      const data = await callHasura<{ events: EventRow[] }>(
+        context,
+        `
+          query Events {
+            events {
+              id
+              title
+              description
+              date
+              location
             }
-          `,
-        }),
-      });
+          }
+        `
+      );
 
-      const json = await res.json();
-
-      if (!json.data || !json.data.events) {
-        console.error('Hasura response error:', JSON.stringify(json, null, 2));
-        throw new Error('Failed to fetch events');
-      }
-
-      return json.data.events;
+      return data.events;
     },
   },
 
@@ -99,23 +86,24 @@ export const eventResolvers = {
       _: unknown,
       args: {
         title: string;
-        description?: string;
+        description?: string | null;
         date: string;
-        location?: string;
+        location?: string | null;
       },
       context: ResolverContext
     ) => {
-      const creator_id = getCallerId(context);
+      // Hasura sets creator_id from the caller's token (column preset).
+      getCallerId(context);
 
       const data = await callHasura<{ insert_events_one: EventRow }>(
+        context,
         `
-          mutation CreateEvent($title: String!, $description: String, $date: timestamptz!, $location: String, $creator_id: uuid!) {
+          mutation CreateEvent($title: String!, $description: String, $date: timestamptz!, $location: String) {
             insert_events_one(object: {
               title: $title,
               description: $description,
               date: $date,
-              location: $location,
-              creator_id: $creator_id
+              location: $location
             }) {
               id
               title
@@ -125,10 +113,7 @@ export const eventResolvers = {
             }
           }
         `,
-        {
-          ...args,
-          creator_id,
-        }
+        args
       );
 
       return data.insert_events_one;
@@ -150,9 +135,10 @@ export const eventResolvers = {
       assertUuid(id, 'id');
       assertNotNull(_set, ['title', 'date']);
 
-      await assertEventOwner(id, callerId);
+      await assertEventOwner(context, id, callerId);
 
       const data = await callHasura<{ update_events_by_pk: EventRow | null }>(
+        context,
         `
           mutation UpdateEvent($id: uuid!, $_set: events_set_input!) {
             update_events_by_pk(pk_columns: { id: $id }, _set: $_set) {
@@ -175,10 +161,11 @@ export const eventResolvers = {
       const callerId = getCallerId(context);
       assertUuid(args.id, 'id');
 
-      const rsvpCount = await assertEventOwner(args.id, callerId, true);
+      const rsvpCount = await assertEventOwner(context, args.id, callerId, true);
       assertNotReferenced('Event', [[rsvpCount, 'RSVP']]);
 
       const data = await callHasura<{ delete_events_by_pk: Pick<EventRow, 'id' | 'title'> | null }>(
+        context,
         `
           mutation DeleteEvent($id: uuid!) {
             delete_events_by_pk(id: $id) {
