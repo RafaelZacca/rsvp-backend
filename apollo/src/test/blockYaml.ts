@@ -1,7 +1,8 @@
 // Reads the block-style YAML that the Hasura CLI writes for table metadata: nested mappings,
-// sequences (including sequences of mappings), plain or quoted scalars, and `{}` / `[]`.
-// Anything else (flow collections with content, anchors, block scalars, tags) throws, so a test
-// built on it fails loudly instead of passing on a file it misread.
+// sequences (including sequences of mappings), plain or quoted scalars, `#` comments, and
+// `{}` / `[]`. Anything else (flow collections with content, nested sequences on one line,
+// anchors, aliases, tags, block scalars, escapes in double quotes, quoted or complex keys) throws,
+// so a test built on it fails loudly instead of passing on a file it misread.
 
 export type YamlValue = string | boolean | null | YamlValue[] | { [key: string]: YamlValue };
 
@@ -23,6 +24,9 @@ export function parseBlockYaml(source: string): YamlValue {
 
 const isSequenceItem = (text: string) => text === '-' || text.startsWith('- ');
 
+// An inline value that is only a comment (`key: # note`, `- # note`) counts as no value.
+const isComment = (text: string) => text.startsWith('#');
+
 function parseNode(lines: Line[], i: number, indent: number): [YamlValue, number] {
   return isSequenceItem(lines[i].text)
     ? parseSequence(lines, i, indent)
@@ -33,7 +37,10 @@ function parseSequence(lines: Line[], i: number, indent: number): [YamlValue[], 
   const items: YamlValue[] = [];
   while (i < lines.length && lines[i].indent === indent && isSequenceItem(lines[i].text)) {
     const rest = lines[i].text.slice(1).trimStart();
-    if (rest === '') {
+    if (isSequenceItem(rest)) {
+      throw new Error(`line ${lines[i].number}: unsupported nested sequence "${rest}"`);
+    }
+    if (rest === '' || isComment(rest)) {
       if (i + 1 >= lines.length || lines[i + 1].indent <= indent) {
         items.push(null);
         i += 1;
@@ -66,9 +73,10 @@ function parseMapping(lines: Line[], i: number, indent: number): [YamlValue, num
     const match = line.text.match(/^([^'"{[#][^:]*):(?:\s+(.*))?$/);
     if (!match) throw new Error(`line ${line.number}: expected "key: value"`);
     const key = match[1].trim();
+    if (/^[&*!?|>%@`]/.test(key)) throw new Error(`line ${line.number}: unsupported key "${key}"`);
     if (key in map) throw new Error(`line ${line.number}: duplicate key "${key}"`);
     i += 1;
-    if (match[2] !== undefined) {
+    if (match[2] !== undefined && !isComment(match[2])) {
       map[key] = parseScalar(match[2], line.number);
     } else if (i < lines.length && lines[i].indent > indent) {
       [map[key], i] = parseNode(lines, i, lines[i].indent);
@@ -83,16 +91,44 @@ function parseMapping(lines: Line[], i: number, indent: number): [YamlValue, num
 }
 
 function parseScalar(text: string, lineNumber: number): YamlValue {
+  if (text.startsWith('"') || text.startsWith("'")) return parseQuoted(text, lineNumber);
   const value = text.replace(/\s+#.*$/, '').trim();
   if (value === '{}') return {};
   if (value === '[]') return [];
-  const quoted = value.match(/^"(.*)"$/) ?? value.match(/^'(.*)'$/);
-  if (quoted) return quoted[1];
-  if (/^[{[&*!|>@`]/.test(value)) {
+  if (/^[{[&*!|>@`%?]/.test(value)) {
     throw new Error(`line ${lineNumber}: unsupported YAML "${value}"`);
   }
   if (value === 'true') return true;
   if (value === 'false') return false;
   if (value === 'null' || value === '~') return null;
+  return value;
+}
+
+// A quoted scalar ends at its closing quote; only a comment may follow it. In single quotes `''`
+// stands for one quote. Backslash escapes in double quotes are not supported.
+function parseQuoted(text: string, lineNumber: number): string {
+  const quote = text[0];
+  let value = '';
+  let end = 1;
+  for (; end < text.length; end += 1) {
+    const char = text[end];
+    if (quote === '"' && char === '\\') {
+      throw new Error(`line ${lineNumber}: unsupported escape in ${text}`);
+    }
+    if (char === quote) {
+      if (quote === "'" && text[end + 1] === "'") {
+        value += "'";
+        end += 1;
+        continue;
+      }
+      break;
+    }
+    value += char;
+  }
+  if (end >= text.length) throw new Error(`line ${lineNumber}: unterminated quote in ${text}`);
+  const after = text.slice(end + 1);
+  if (after.trim() !== '' && !/^\s+#/.test(after)) {
+    throw new Error(`line ${lineNumber}: unexpected text after quoted value in ${text}`);
+  }
   return value;
 }
