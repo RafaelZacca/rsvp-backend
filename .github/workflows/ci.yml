@@ -27,6 +27,17 @@ jobs:
       - name: Check out the code
         uses: actions/checkout@v7
 
+      - name: Validate docker-compose.yml
+        working-directory: .
+        # docker compose config exits 0 when a variable is not set, so any warning fails the step too.
+        run: |
+          output=$(docker compose --env-file .env.example config --quiet 2>&1) || { echo "$output"; exit 1; }
+          if [ -n "$output" ]; then
+            echo "$output"
+            echo "::error::docker compose config printed warnings, e.g. a variable missing from .env.example"
+            exit 1
+          fi
+
       - name: Set up Node from .nvmrc
         uses: actions/setup-node@v7
         with:
