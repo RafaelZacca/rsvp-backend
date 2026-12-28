@@ -46,7 +46,7 @@ const userPermission = (name: string, kind: (typeof COLUMN_PERMISSIONS)[number])
 };
 
 const columnsOf = (permission: { [key: string]: YamlValue }) => {
-  // An explicit list only: Hasura's "*" would grant every column, password included.
+  // An explicit list only: Hasura's "*" would grant every column, so this guard keeps a password column from coming back into any permission list.
   assert.ok(Array.isArray(permission.columns), `columns must be an explicit list`);
   return permission.columns as string[];
 };
