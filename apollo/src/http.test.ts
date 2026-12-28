@@ -51,7 +51,7 @@ describe('asyncHandler and errorHandler', { timeout: 5000 }, () => {
   test('an HttpError answers its status and message and logs the cause', async () => {
     const res = await get('/http-error');
 
-    assert.equal(res.status, 503);
+    assert.equal(res.status, 504);
     assert.deepEqual(res.body, { error: 'Try again later' });
     assert.deepEqual(res.logs, [
       'GET /http-error failed: Try again later: pool exhausted at 10.0.0.5',
