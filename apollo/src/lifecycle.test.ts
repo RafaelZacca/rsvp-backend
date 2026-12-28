@@ -313,6 +313,11 @@ describe('installProcessHandlers', { timeout: 5000 }, () => {
 
 type ChildResult = { code: number | null; signal: NodeJS.Signals | null; out: string; err: string };
 
+// runChild kills a child that is still running after CHILD_KILL_MS. Each test's limit is longer,
+// so a child that never exits fails its test's assertions instead of timing the test out.
+const CHILD_KILL_MS = 10000;
+const CHILD_TEST_TIMEOUT_MS = CHILD_KILL_MS + 5000;
+
 // Runs src/test/lifecycleChild.ts in a real process. With `signal`, it is sent 100 ms after the
 // child reports `ready`, which lands inside the child's 500 ms busy boot.
 function runChild(scenario: string, signal?: NodeJS.Signals): Promise<ChildResult> {
@@ -323,7 +328,7 @@ function runChild(scenario: string, signal?: NodeJS.Signals): Promise<ChildResul
       path.join(__dirname, 'test', 'lifecycleChild.ts'),
       scenario,
     ]);
-    const guard = setTimeout(() => child.kill('SIGKILL'), 10000);
+    const guard = setTimeout(() => child.kill('SIGKILL'), CHILD_KILL_MS);
     let out = '';
     let err = '';
     let signalled = false;
@@ -343,9 +348,11 @@ function runChild(scenario: string, signal?: NodeJS.Signals): Promise<ChildResul
   });
 }
 
-// Each test starts a ts-node child (about 1 s); the timeout applies to every test.
-describe('lifecycle in a real process', { timeout: 10000 }, () => {
-  test('SIGTERM during a busy boot exits 0', async () => {
+// Each test starts a ts-node child, which takes about 1 s, or 2-4 s with
+// --experimental-test-coverage. The tests run one after another, so each test has its own limit
+// (CHILD_TEST_TIMEOUT_MS) and the suite has none.
+describe('lifecycle in a real process', () => {
+  test('SIGTERM during a busy boot exits 0', { timeout: CHILD_TEST_TIMEOUT_MS }, async () => {
     const result = await runChild('busy-boot', 'SIGTERM');
 
     assert.equal(result.signal, null);
@@ -353,7 +360,7 @@ describe('lifecycle in a real process', { timeout: 10000 }, () => {
     assert.match(result.out, /SIGTERM received, shutting down/);
   });
 
-  test('SIGINT during a busy boot exits 0', async () => {
+  test('SIGINT during a busy boot exits 0', { timeout: CHILD_TEST_TIMEOUT_MS }, async () => {
     const result = await runChild('busy-boot', 'SIGINT');
 
     assert.equal(result.signal, null);
@@ -361,30 +368,42 @@ describe('lifecycle in a real process', { timeout: 10000 }, () => {
     assert.match(result.out, /SIGINT received, shutting down/);
   });
 
-  test('an unhandled rejection is logged, shuts down and exits 1 without a crash dump', async () => {
-    const result = await runChild('reject');
+  test(
+    'an unhandled rejection is logged, shuts down and exits 1 without a crash dump',
+    { timeout: CHILD_TEST_TIMEOUT_MS },
+    async () => {
+      const result = await runChild('reject');
 
-    assert.equal(result.code, 1);
-    assert.match(result.err, /Unhandled promise rejection, shutting down: Error: boom/);
-    assert.match(result.err, STACK);
-    assert.doesNotMatch(result.err, /Node\.js v/);
-    assert.match(result.out, /stopper ran/);
-  });
+      assert.equal(result.code, 1);
+      assert.match(result.err, /Unhandled promise rejection, shutting down: Error: boom/);
+      assert.match(result.err, STACK);
+      assert.doesNotMatch(result.err, /Node\.js v/);
+      assert.match(result.out, /stopper ran/);
+    }
+  );
 
-  test('an uncaught exception is logged, shuts down and exits 1 without a crash dump', async () => {
-    const result = await runChild('throw');
+  test(
+    'an uncaught exception is logged, shuts down and exits 1 without a crash dump',
+    { timeout: CHILD_TEST_TIMEOUT_MS },
+    async () => {
+      const result = await runChild('throw');
 
-    assert.equal(result.code, 1);
-    assert.match(result.err, /Uncaught exception, shutting down: Error: boom/);
-    assert.match(result.err, STACK);
-    assert.doesNotMatch(result.err, /Node\.js v/);
-    assert.match(result.out, /stopper ran/);
-  });
+      assert.equal(result.code, 1);
+      assert.match(result.err, /Uncaught exception, shutting down: Error: boom/);
+      assert.match(result.err, STACK);
+      assert.doesNotMatch(result.err, /Node\.js v/);
+      assert.match(result.out, /stopper ran/);
+    }
+  );
 
-  test('a fatal error still exits 1 when the process ends before the stopper settles', async () => {
-    const result = await runChild('stuck-stop');
+  test(
+    'a fatal error still exits 1 when the process ends before the stopper settles',
+    { timeout: CHILD_TEST_TIMEOUT_MS },
+    async () => {
+      const result = await runChild('stuck-stop');
 
-    assert.equal(result.code, 1);
-    assert.match(result.err, /Uncaught exception, shutting down: Error: boom/);
-  });
+      assert.equal(result.code, 1);
+      assert.match(result.err, /Uncaught exception, shutting down: Error: boom/);
+    }
+  );
 });
