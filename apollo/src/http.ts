@@ -1,4 +1,4 @@
-import { ErrorRequestHandler, NextFunction, Request, RequestHandler, Response } from 'express';
+import { ErrorRequestHandler, NextFunction, Request, RequestHandler, Response } from "express";
 
 // An error that carries the HTTP status and the message the client may see. `cause` is only
 // logged.
