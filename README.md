@@ -1,5 +1,7 @@
 # RSVP Backend
 
+[![CI](https://github.com/RafaelZacca/rsvp-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/RafaelZacca/rsvp-backend/actions/workflows/ci.yml)
+
 A GraphQL backend built with:
 - 🚀 Apollo Server (TypeScript)
 - 🧠 Hasura (instant GraphQL engine on PostgreSQL)
@@ -11,6 +13,7 @@ A GraphQL backend built with:
 
 ```bash
 rsvp-backend/
+├── .github/                   # CI workflow and coverage comparison script
 ├── apollo/
 │   ├── src/                   # Apollo server source code
 │   ├── Dockerfile             # Multi-stage image (tsc build, then node dist/index.js)
@@ -21,7 +24,7 @@ rsvp-backend/
 │   └── metadata/              # Hasura metadata (applied automatically on start)
 ├── docker-compose.yml         # Postgres + Hasura + Apollo
 ├── .env.example               # Root env for docker compose (copy to .env)
-├── .nvmrc                     # Node version for host-mode development (nvm)
+├── .nvmrc                     # Node version for host-mode development and CI (nvm)
 └── README.md
 ```
 
@@ -116,6 +119,12 @@ Apollo scripts (`apollo/package.json`, run from `apollo/`):
 | `npm run compose:reset`    | Stop, wipe volumes, start again and wait until all services are healthy |
 | `npm run hasura:console`   | Open the Hasura console with the Hasura CLI (installed separately) |
 | `npm run hasura:migrate`   | Apply migrations and metadata by hand with the Hasura CLI |
+
+## ✅ Continuous Integration
+
+Every pull request into `main` and every push to `main` runs the [CI workflow](.github/workflows/ci.yml) in `apollo/`, with Node from `.nvmrc`: `npm ci`, lint with no warnings allowed (`npm run lint -- --max-warnings=0`), the unit tests with Node's built-in coverage, and `npm run build`. It also checks that `docker-compose.yml` is valid and that `.env.example` sets every variable it uses.
+
+On a pull request, the workflow also checks out the base branch, measures its coverage with the same command, and fails if line, branch or function coverage drops by more than 0.1 percentage points ([`.github/scripts/coverage-compare.js`](.github/scripts/coverage-compare.js)). On `main` it only prints the numbers. Node reports coverage only for files the tests load, so a new file that no test imports does not lower the numbers: give it a test that imports it.
 
 ## 🔐 Microsoft OAuth Flow
 

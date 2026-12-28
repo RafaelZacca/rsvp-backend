@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # Cancel superseded runs on pull requests; every push to main gets its own run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    working-directory: apollo
+
+jobs:
+  checks:
+    name: Lint, test, build and coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+
+      - name: Validate docker-compose.yml
+        working-directory: .
+        # docker compose config exits 0 when a variable is not set, so any warning fails the step too.
+        run: |
+          output=$(docker compose --env-file .env.example config --quiet 2>&1) || { echo "$output"; exit 1; }
+          if [ -n "$output" ]; then
+            echo "$output"
+            echo "::error::docker compose config printed warnings, e.g. a variable missing from .env.example"
+            exit 1
+          fi
+
+      - name: Set up Node from .nvmrc
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: apollo/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint (check only, no warnings allowed)
+        run: npm run lint -- --max-warnings=0
+
+      - name: Unit tests with coverage
+        # Node's built-in coverage; the lcov file feeds the coverage check.
+        run: |
+          node --require ts-node/register --test --experimental-test-coverage \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination="$RUNNER_TEMP/pr.lcov" \
+            'src/**/*.test.ts'
+
+      - name: Build
+        run: npm run build
+
+      - name: Check out the base branch
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Install base branch dependencies
+        if: github.event_name == 'pull_request'
+        working-directory: base/apollo
+        run: npm ci
+
+      - name: Measure base branch coverage
+        if: github.event_name == 'pull_request'
+        working-directory: base/apollo
+        # Same command as "Unit tests with coverage", so the base needs no coverage script of its own.
+        run: |
+          node --require ts-node/register --test --experimental-test-coverage \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination="$RUNNER_TEMP/base.lcov" \
+            'src/**/*.test.ts' \
+            || { echo "::error::Cannot measure the base branch coverage: its unit tests failed"; exit 1; }
+
+      - name: Coverage check
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            node ../.github/scripts/coverage-compare.js "$RUNNER_TEMP/pr.lcov" "$RUNNER_TEMP/base.lcov"
+          else
+            node ../.github/scripts/coverage-compare.js "$RUNNER_TEMP/pr.lcov"
+          fi
