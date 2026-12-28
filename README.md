@@ -164,7 +164,7 @@ Apollo checks these rules itself, and Hasura enforces them again. Every GraphQL 
 | `rsvps`  | Its own RSVPs, and the RSVPs on events it created          | Create RSVPs (`user_id` is set from the token); update the `status` of, and delete, only its own RSVPs |
 | `users`  | Only its own account (`id`, `username`, `email`, `external_id`) | Update `username` and `email`, and delete, only its own account; it cannot create accounts |
 
-- `users.password` is not exposed to the `user` role at all.
+- `users` has no password column: sign-in is Microsoft only, and a migration in `hasura/migrations/default/` dropped the old unused column.
 - Requests without a valid JWT get no data from Hasura: there is no anonymous role.
 - The admin secret is used only by the sign-in flow (`callHasuraAsAdmin` in `apollo/src/auth.ts`), which runs before the caller has a JWT and has to find or create the account.
 - Hasura verifies the tokens Apollo signs, so the `key` in `HASURA_GRAPHQL_JWT_SECRET` must equal `JWT_SECRET`. If they differ, sign-in still works but every GraphQL request answers `UNAUTHENTICATED`, and Apollo logs Hasura's `invalid-jwt` error.
