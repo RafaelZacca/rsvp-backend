@@ -61,3 +61,13 @@ export const assertNotReferenced = (entity: string, references: [number, string]
   const phrases = present.map(([count, noun]) => countPhrase(count, noun)).join(' and ');
   throw conflict(`${entity} still has ${phrases}; delete ${total === 1 ? 'it' : 'them'} first`);
 };
+
+export const qaUncovered = (value: number): string => {
+  if (value > 10) {
+    return 'big';
+  }
+  if (value < 0) {
+    return 'negative';
+  }
+  return 'small';
+};
