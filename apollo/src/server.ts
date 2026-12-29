@@ -9,12 +9,14 @@ import { typeDefs, resolvers } from './schema';
 import dotenv from 'dotenv';
 import authRouter from './auth';
 import { buildContext } from './context';
-import { getApolloConfig } from './config';
+import { getApolloConfig, getWebAppUrl } from './config';
 import type { Lifecycle } from './lifecycle';
 
 dotenv.config();
 
 const apolloConfig = getApolloConfig();
+// auth.ts reads it on each request. Checked here so that a wrong value stops the startup instead.
+getWebAppUrl();
 
 const app = express();
 app.use(authRouter);

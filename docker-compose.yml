@@ -69,6 +69,8 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI}
+      # Optional, so an .env from before this setting still works: Apollo has the default
+      WEB_APP_URL: ${WEB_APP_URL:-}
       # The image runs with NODE_ENV=production; this stack is a local demo, so opt in
       APOLLO_INTROSPECTION: "true"
       APOLLO_LANDING_PAGE: "true"
