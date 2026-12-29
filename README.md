@@ -160,8 +160,35 @@ Errors carry one of these codes in `extensions.code`:
 | `UNAUTHENTICATED`  | No token, an invalid or expired token, or a token without a user id |
 | `FORBIDDEN`        | The record is visible to you but belongs to another user (another user's event, or another user's RSVP on your event) |
 | `NOT_FOUND`        | No record with that id, or one you can't see (another user's account, or an RSVP on an event you neither attend nor created) |
-| `BAD_USER_INPUT`   | A malformed id (ids are UUIDs), `null` for a required field (`title`, `date`, `username`), or another invalid value |
-| `CONFLICT`         | The record is still referenced by other records, or the change conflicts with existing data |
+| `BAD_USER_INPUT`   | A malformed id (ids are UUIDs), `null` for a required field (`title`, `date`, `username`), a `status` that isn't an allowed answer, an RSVP to your own event, or another invalid value |
+| `CONFLICT`         | The record is still referenced by other records, or the change conflicts with existing data, such as a second RSVP to the same event |
+
+### RSVP statuses
+
+| Status     | Meaning          | Can a user set it on their own RSVP? |
+|------------|------------------|--------------------------------------|
+| `pending`  | Not answered yet | No                                   |
+| `accepted` | Going            | Yes                                  |
+| `declined` | Not going        | Yes                                  |
+| `maybe`    | Undecided        | Yes                                  |
+
+Statuses are exact lowercase strings. Each person has at most one RSVP per event: a second `createRsvp` answers `CONFLICT`, so change the first one with `updateRsvp`. The creator of an event is its host, not a guest, and cannot RSVP to it.
+
+The migration that added these rules (`hasura/migrations/default/*_rsvp_status_and_uniqueness`) **changes and deletes existing RSVPs, and this cannot be undone**:
+
+1. Statuses are lowercased, and whitespace at either end is removed: every Unicode whitespace character, including the non-breaking space, and the zero-width characters U+200B to U+200D, U+2060 and U+FEFF. Any value outside the four, such as `going`, becomes `pending`.
+2. RSVPs that people made to their own events are deleted.
+3. Several RSVPs from one person to one event are merged into one. It keeps their answer if they agree (`pending` doesn't count as an answer) and becomes `pending` if they don't.
+
+Its down migration removes only the two database constraints. To keep a copy of the old rows, back up the table before starting this version. The backup needs Postgres running, but not Hasura, which applies the migration when it starts. The first command starts only Postgres, and does nothing if it is already running:
+
+```bash
+docker compose up -d --wait postgres
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -t public.rsvps' > rsvps-backup.sql < /dev/null
+grep "database dump complete" rsvps-backup.sql
+```
+
+If `grep` prints nothing, the backup is empty or incomplete: don't continue until it prints the line. Then start this version with `docker compose up -d --build --wait`. If the stack was already running, also run `docker compose restart hasura`, because `up` doesn't restart an unchanged Hasura.
 
 ### How Hasura enforces it
 
@@ -170,11 +197,12 @@ Apollo checks these rules itself, and Hasura enforces them again. Every GraphQL 
 | Table    | The `user` role can read                                   | The `user` role can change                                  |
 |----------|------------------------------------------------------------|-------------------------------------------------------------|
 | `events` | All events                                                 | Create events (`creator_id` is set from the token); update and delete only events it created |
-| `rsvps`  | Its own RSVPs, and the RSVPs on events it created          | Create RSVPs (`user_id` is set from the token); update the `status` of, and delete, only its own RSVPs |
+| `rsvps`  | Its own RSVPs, and the RSVPs on events it created          | Create RSVPs (`user_id` is set from the token) on events it didn't create; update the `status` of, and delete, only its own RSVPs. It can set `status` only to `accepted`, `declined` or `maybe` |
 | `users`  | Only its own account (`id`, `username`, `email`, `external_id`) | Update `username` and `email`, and delete, only its own account; it cannot create accounts |
 
 - `users` has no password column: sign-in is Microsoft only, and a migration in `hasura/migrations/default/` dropped the old unused column.
 - Requests without a valid JWT get no data from Hasura: there is no anonymous role.
+- The database itself allows only the four statuses and one RSVP per person per event, even with the admin secret.
 - The admin secret is used only by the sign-in flow (`callHasuraAsAdmin` in `apollo/src/auth.ts`), which runs before the caller has a JWT and has to find or create the account.
 - Hasura verifies the tokens Apollo signs, so the `key` in `HASURA_GRAPHQL_JWT_SECRET` must equal `JWT_SECRET`. If they differ, sign-in still works but every GraphQL request answers `UNAUTHENTICATED`, and Apollo logs Hasura's `invalid-jwt` error.
 

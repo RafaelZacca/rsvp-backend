@@ -87,4 +87,18 @@ describe('Hasura metadata: user role permissions (AC2, AC3)', { timeout: 5000 },
       assert.ok(!columnsOf(insert).includes(column), `${column} is an insert column`);
     });
   }
+
+  test('users can only insert or update an RSVP with an answer, not pending', () => {
+    for (const kind of ['insert_permissions', 'update_permissions'] as const) {
+      const check = userPermission('rsvps', kind).check as { [key: string]: YamlValue };
+      assert.deepEqual(check.status, { _in: ['accepted', 'declined', 'maybe'] }, kind);
+    }
+  });
+
+  test('users cannot insert an RSVP to an event they created', () => {
+    const check = userPermission('rsvps', 'insert_permissions').check as {
+      [key: string]: YamlValue;
+    };
+    assert.deepEqual(check.event, { creator_id: { _neq: 'X-Hasura-User-Id' } });
+  });
 });
