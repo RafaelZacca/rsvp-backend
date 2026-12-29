@@ -48,12 +48,25 @@ describe('one-time sign-in codes', { timeout: 5000 }, () => {
     assert.equal(takeSignIn(extra)?.user.id, 'extra');
   });
 
-  test('expired codes make room before live ones are dropped', () => {
-    const old = createSignInCode(signIn('old'));
-    mock.timers.tick(CODE_TTL_MS + 1);
-    const live = Array.from({ length: MAX_CODES }, (_, i) => createSignInCode(signIn(`u-${i}`)));
+  test('creating a code deletes the expired ones and keeps the live ones', () => {
+    const expired = [createSignInCode(signIn('u-1')), createSignInCode(signIn('u-2'))];
+    mock.timers.tick(CODE_TTL_MS);
+    const live = createSignInCode(signIn('u-3'));
+    mock.timers.tick(1);
 
-    assert.equal(takeSignIn(old), undefined);
-    assert.equal(takeSignIn(live[0])?.user.id, 'u-0');
+    // An expired code is refused whether or not it is still stored, so watch the deletions.
+    const deleted = mock.method(Map.prototype, 'delete');
+    try {
+      createSignInCode(signIn('u-4'));
+    } finally {
+      deleted.mock.restore();
+    }
+
+    const keys = deleted.mock.calls.map((call) => call.arguments[0]);
+    assert.deepEqual(
+      [...expired, live].filter((code) => keys.includes(code)),
+      expired
+    );
+    assert.equal(takeSignIn(live)?.user.id, 'u-3');
   });
 });
