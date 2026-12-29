@@ -184,7 +184,7 @@ Its down migration removes only the two database constraints. To keep a copy of 
 
 ```bash
 docker compose up -d --wait postgres
-docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -t public.rsvps' > rsvps-backup.sql
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -t public.rsvps' > rsvps-backup.sql < /dev/null
 grep "database dump complete" rsvps-backup.sql
 ```
 
