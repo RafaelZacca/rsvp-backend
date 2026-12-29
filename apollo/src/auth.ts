@@ -93,6 +93,8 @@ router.get('/auth/google', (req, res) => {
     response_type: 'code',
     redirect_uri: process.env.GOOGLE_REDIRECT_URI!,
     scope: 'openid email profile',
+    // Without it, Google may sign in the last person who used this browser without asking.
+    prompt: 'select_account',
     state,
   });
 

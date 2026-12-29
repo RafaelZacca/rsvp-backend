@@ -75,6 +75,7 @@ describe('Google OAuth routes', { timeout: 5000 }, () => {
       response_type: 'code',
       redirect_uri: REDIRECT_URI,
       scope: 'openid email profile',
+      prompt: 'select_account',
     });
     const claims = jwt.verify(state, 'test-jwt-secret') as jwt.JwtPayload;
     assert.equal(claims.exp! - claims.iat!, 600);
@@ -88,6 +89,31 @@ describe('Google OAuth routes', { timeout: 5000 }, () => {
     const [, browserKey] = cookie.split(/[=;]/);
     assert.ok(!JSON.stringify(claims).includes(browserKey));
   });
+
+  for (const extra of [
+    'prompt=none',
+    'prompt=consent',
+    'login_hint=x@example.com',
+    'hd=example.com',
+  ]) {
+    test(`a start with ${extra} still asks Google only for the account chooser`, async () => {
+      const res = await fetch(`${baseUrl}${START}&${extra}`, { redirect: 'manual' });
+
+      assert.equal(res.status, 302);
+      const { searchParams } = new URL(res.headers.get('location')!);
+      // A list of pairs, so a repeated parameter shows up too.
+      assert.deepEqual(
+        [...searchParams].filter(([name]) => name !== 'state'),
+        [
+          ['client_id', 'test-client-id'],
+          ['response_type', 'code'],
+          ['redirect_uri', REDIRECT_URI],
+          ['scope', 'openid email profile'],
+          ['prompt', 'select_account'],
+        ]
+      );
+    });
+  }
 
   test('the sign-in cookie is Secure when the redirect URI is https', async () => {
     process.env.GOOGLE_REDIRECT_URI = 'https://rsvp.example.com/auth/google/callback';

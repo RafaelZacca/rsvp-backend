@@ -139,6 +139,8 @@ The flow is made for a web app such as [rsvp-web](https://github.com/RafaelZacca
    - Redirects to `<WEB_APP_URL>/auth/callback#code=<one-time code>`
 4. The web app sends the code and its `code_verifier` to `POST /auth/token` and gets a **JWT token** with the internal `user.id`, valid for 1 hour
 
+Every sign-in asks Google to show its account chooser (`prompt=select_account`), so that a returning user picks an account instead of silently getting the last one. This doesn't sign anyone out of Google: on a shared device, the previous account can still be picked, normally without a password, until it is signed out of Google there.
+
 ### Setup
 
 The stack starts with the placeholder values. To sign in for real, create an OAuth client of type "Web application" in the [Google Cloud console](https://console.cloud.google.com/apis/credentials), add `http://localhost:4000/auth/google/callback` as an authorized redirect URI, and set these in `.env` (or `apollo/.env` on the host):
