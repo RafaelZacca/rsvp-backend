@@ -8,7 +8,15 @@ object_relationships:
 insert_permissions:
   - role: user
     permission:
-      check: {}
+      check:
+        status:
+          _in:
+            - accepted
+            - declined
+            - maybe
+        event:
+          creator_id:
+            _neq: X-Hasura-User-Id
       set:
         user_id: x-hasura-User-Id
       columns:
@@ -41,6 +49,11 @@ update_permissions:
       check:
         user_id:
           _eq: X-Hasura-User-Id
+        status:
+          _in:
+            - accepted
+            - declined
+            - maybe
 delete_permissions:
   - role: user
     permission:
