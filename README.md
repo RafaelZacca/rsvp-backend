@@ -128,14 +128,16 @@ On a pull request, the workflow also checks out the base branch, measures its co
 
 ## 🔐 Google OAuth Flow
 
-1. The browser opens `/auth/google`
-2. The API sets a short-lived cookie and redirects to Google's sign-in page with a signed `state`
+The flow is made for a web app such as [rsvp-web](https://github.com/RafaelZacca/rsvp-web): the browser returns to the app with a one-time code, and the app exchanges that code for a JWT. The token itself never appears in a URL. If you have only this backend, see [Getting a token without the web app](#getting-a-token-without-the-web-app).
+
+1. The web app creates a random `code_verifier`, keeps it, and sends the browser to `/auth/google?code_challenge=<BASE64URL(SHA-256(code_verifier))>`
+2. The API sets a short-lived cookie and redirects to Google's sign-in page with a signed `state`, which carries the challenge
 3. Google redirects back to `/auth/google/callback`. The server:
    - Checks that the `state` is valid and belongs to this browser, before calling Google
    - Exchanges the authorization code and fetches the user's Google profile
    - Finds the user by Google account id (`users.external_id`), or creates it on the first sign-in. Later sign-ins don't change the stored `username` or `email`
-   - Signs a **JWT token** with the internal `user.id`, valid for 1 hour
-4. JWT token is returned for frontend to use
+   - Redirects to `<WEB_APP_URL>/auth/callback#code=<one-time code>`
+4. The web app sends the code and its `code_verifier` to `POST /auth/token` and gets a **JWT token** with the internal `user.id`, valid for 1 hour
 
 ### Setup
 
@@ -146,8 +148,18 @@ The stack starts with the placeholder values. To sign in for real, create an OAu
 | `GOOGLE_CLIENT_ID`     | The client's ID                                              |
 | `GOOGLE_CLIENT_SECRET` | The client's secret                                          |
 | `GOOGLE_REDIRECT_URI`  | The callback URL, exactly as authorized in the Google client |
+| `WEB_APP_URL`          | Where the web app is served: an absolute `http` or `https` URL without query, fragment or user info. Default: `http://localhost:5173`. Apollo doesn't start with any other kind of value |
 
-Start the sign-in on the same host name as `GOOGLE_REDIRECT_URI`. With the default, open `http://localhost:4000/auth/google`, not `http://127.0.0.1:4000/auth/google`: the cookie belongs to one host name, so the callback would not receive it.
+`WEB_APP_URL` is the only place the browser can return to; nothing in a request changes it. Open the web app at exactly that host and port, because `localhost` and `127.0.0.1` are different origins. For rsvp-web:
+
+| How rsvp-web runs           | `WEB_APP_URL`                     |
+|-----------------------------|-----------------------------------|
+| In Docker                   | `http://localhost:5173` (default) |
+| With its development server | `http://localhost:5174`           |
+
+Only one of them works at a time. After changing the value, run `docker compose up -d apollo`, or restart `npm start` if Apollo runs on the host.
+
+Start the sign-in on the same host name as `GOOGLE_REDIRECT_URI`. With the default, use `http://localhost:4000/auth/google`, not `http://127.0.0.1:4000/auth/google`: the cookie belongs to one host name, so the callback would not receive it.
 
 ### State and browser binding
 
@@ -156,16 +168,59 @@ A forged callback could sign someone into an account that isn't theirs (login CS
 - **The state** is a JWT signed by the API that expires after 10 minutes. It is signed with the same key as access tokens, but neither works as the other. The state has its own audience: the callback requires it, and Apollo refuses a token that has it. Hasura doesn't check the audience; it refuses a state because it carries no Hasura claims.
 - **The cookie** (`rsvp_sign_in`: `HttpOnly`, `SameSite=Lax`, 10 minutes, and `Secure` when the redirect URI is `https`) holds a random key, and the state holds that key's SHA-256 hash. The callback accepts a state only from the browser that has its key.
 
-Nothing is stored on the server. The callback clears the cookie once the state is accepted, so each sign-in gets one attempt, and starting a second sign-in in the same browser replaces the first.
+Neither is stored on the server. The callback clears the cookie once the state is accepted, so each sign-in gets one attempt, and starting a second sign-in in the same browser replaces the first.
 
-### Errors
+### Exchanging the code
 
-If a step fails, the callback answers with a JSON body `{ "error": "..." }` and logs the cause on the server:
+```
+POST /auth/token
+Content-Type: application/json
+
+{"code": "<one-time code>", "code_verifier": "<the verifier from step 1>"}
+```
+
+The answer is `200 {"token": "..."}`. A code lasts 60 seconds and works once: the first request that presents it spends it, even with a wrong verifier. A code that leaks is useless without the verifier, and a code from someone else's sign-in doesn't match the verifier of the browser it is planted in.
 
 | Status | When |
 |--------|------|
-| `400`  | The state is missing, invalid, expired or from another browser; the sign-in was cancelled; or the authorization code is missing, invalid or expired |
-| `502`  | Google or Hasura fails or can't be reached (for example, Google rejects the client secret or throttles the request), the profile has no account id or no usable name, or the account can't be created |
+| `400` `Invalid or expired sign-in code` | The code is unknown, used or expired, or the verifier is not the one it was issued for |
+| `400`, `413` or `415` `Invalid sign-in code request` | The body is not JSON, is larger than 1 kB or lacks a valid `code` or `code_verifier` (43 to 128 characters of `A-Z a-z 0-9 - . _ ~`) |
+
+Browsers may call it only from the origin of `WEB_APP_URL`, without credentials.
+
+Codes are kept in Apollo's memory, so a restart loses the ones from the last 60 seconds (those users sign in again) and **only one Apollo instance is supported**. Running more needs a shared store.
+
+### Errors
+
+If a step fails, the callback redirects to `<WEB_APP_URL>/auth/callback#error=<reason>` and logs the cause on the server:
+
+| Reason | When |
+|--------|------|
+| `cancelled`   | The user cancelled on Google's page |
+| `expired`     | The state is missing, invalid, expired or from another browser, or Google refused the authorization code |
+| `unavailable` | Google or Hasura fails or can't be reached (for example, Google rejects the client secret or throttles the request), the profile has no account id or no usable name, or the account can't be created |
+| `failed`      | Google reports another error or sends no usable code, or something unexpected goes wrong |
+
+A start without a valid `code_challenge` (43 base64url characters) answers `400` with a JSON body `{ "error": "..." }`.
+
+### Getting a token without the web app
+
+This needs only the backend, set up with a real Google client as described above. Print the address that starts the sign-in:
+
+```bash
+VERIFIER=$(openssl rand -hex 32)
+CHALLENGE=$(printf %s "$VERIFIER" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+echo "http://localhost:4000/auth/google?code_challenge=$CHALLENGE"
+```
+
+If the web app is running, stop it, or its page may use the code first. Then open the address in a private window, where no service worker left by the web app can answer in its place, and sign in. The browser ends on a page that doesn't load, with `#code=...` in the address bar. Within 60 seconds, in the same terminal:
+
+```bash
+curl http://localhost:4000/auth/token -H 'Content-Type: application/json' \
+  -d "{\"code\":\"<code>\",\"code_verifier\":\"$VERIFIER\"}"
+```
+
+### Using the token
 
 **Authorization header format for GraphQL requests:**
 
