@@ -176,11 +176,19 @@ Statuses are exact lowercase strings. Each person has at most one RSVP per event
 
 The migration that added these rules (`hasura/migrations/default/*_rsvp_status_and_uniqueness`) **changes and deletes existing RSVPs, and this cannot be undone**:
 
-1. Statuses are trimmed and lowercased. Any value outside the four, such as `going`, becomes `pending`.
+1. Statuses are lowercased, and whitespace at either end is removed: every Unicode whitespace character, including the non-breaking space, and the zero-width characters U+200B to U+200D, U+2060 and U+FEFF. Any value outside the four, such as `going`, becomes `pending`.
 2. RSVPs that people made to their own events are deleted.
 3. Several RSVPs from one person to one event are merged into one. It keeps their answer if they agree (`pending` doesn't count as an answer) and becomes `pending` if they don't.
 
-Its down migration removes only the two database constraints. To keep a copy of the old rows, back up the table before starting this version: `docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -t public.rsvps' > rsvps-backup.sql`. Hasura applies migrations when it starts, so a stack that is already running needs `docker compose restart hasura`.
+Its down migration removes only the two database constraints. To keep a copy of the old rows, back up the table before starting this version. The backup needs Postgres running, but not Hasura, which applies the migration when it starts:
+
+```bash
+docker compose up -d --wait postgres     # starts only Postgres; does nothing if it is already running
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -t public.rsvps' > rsvps-backup.sql
+grep "database dump complete" rsvps-backup.sql
+```
+
+If `grep` prints nothing, the backup is empty or incomplete: don't continue until it prints the line. Then start this version with `docker compose up -d --build --wait`. If the stack was already running, also run `docker compose restart hasura`, because `up` doesn't restart an unchanged Hasura.
 
 ### How Hasura enforces it
 
