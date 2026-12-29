@@ -52,6 +52,12 @@ describe('GraphQL context', { timeout: 5000 }, () => {
     assert.deepEqual(buildContext(request(`Bearer ${createSignInState().state}`)), {});
   });
 
+  test("a token with the state's audience among others gives an empty context", () => {
+    const audience = ['another-audience', 'google-sign-in-state'];
+    const token = jwt.sign(claims, SECRET, { audience });
+    assert.deepEqual(buildContext(request(`Bearer ${token}`)), {});
+  });
+
   test('an access token with another audience still gives the claims', () => {
     const token = jwt.sign(claims, SECRET, { audience: 'another-audience' });
     assert.equal((buildContext(request(`Bearer ${token}`)).user as jwt.JwtPayload).sub, 'user-1');
