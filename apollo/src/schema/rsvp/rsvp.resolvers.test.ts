@@ -6,19 +6,22 @@ import { A, B, UNKNOWN, asA, asB, tokenOf, withCode } from '../../test/contexts'
 
 const EA = 'eeeeeeee-0000-4000-8000-00000000000a';
 const RB = 'cccccccc-0000-4000-8000-0000000000b0';
-const row = { id: RB, user_id: B, event_id: EA, status: 'going' };
+const row = { id: RB, user_id: B, event_id: EA, status: 'accepted' };
 
 const { rsvps } = rsvpResolvers.Query;
 const { createRsvp, updateRsvp, deleteRsvp } = rsvpResolvers.Mutation;
 
 describe('RSVP resolvers', () => {
   let hasura: HasuraStub;
-  let eventExists: boolean;
+  // Creator of EA; null means EA does not exist.
+  let creator: string | null;
   // Attendee of RB; null means RB does not exist.
   let attendee: string | null;
   let mutationResult: object | null;
   // Returned for every request instead of the normal answer when set.
   let failure: object | null;
+  // Returned for the insert only when set.
+  let insertFailure: object | null;
 
   const mutations = () =>
     hasura.requests.filter((r) => /(insert|update|delete)_rsvps/.test(r.query));
@@ -28,6 +31,7 @@ describe('RSVP resolvers', () => {
     process.env.HASURA_GRAPHQL_ENDPOINT = hasura.url;
     hasura.respond((body: HasuraRequest) => {
       if (failure) return failure;
+      if (insertFailure && body.query.includes('insert_rsvps_one')) return insertFailure;
       // Hasura presets user_id from the token; these tests sign in as B to create.
       if (body.query.includes('insert_rsvps_one'))
         return { data: { insert_rsvps_one: { id: RB, user_id: B, ...body.variables } } };
@@ -38,7 +42,7 @@ describe('RSVP resolvers', () => {
       if (body.query.includes('rsvps_by_pk'))
         return { data: { rsvps_by_pk: attendee ? { user_id: attendee } : null } };
       if (body.query.includes('events_by_pk'))
-        return { data: { events_by_pk: eventExists ? { id: EA } : null } };
+        return { data: { events_by_pk: creator ? { creator_id: creator } : null } };
       if (body.query.includes('rsvps {')) return { data: { rsvps: [row] } };
       return { errors: [{ message: 'unexpected query' }] };
     });
@@ -47,10 +51,11 @@ describe('RSVP resolvers', () => {
   beforeEach(() => {
     hasura.requests.length = 0;
     hasura.headers.length = 0;
-    eventExists = true;
+    creator = A;
     attendee = B;
     mutationResult = row;
     failure = null;
+    insertFailure = null;
   });
 
   after(async () => {
@@ -58,21 +63,68 @@ describe('RSVP resolvers', () => {
   });
 
   test("createRsvp sends no user_id: Hasura presets it from the caller's token (AC3)", async () => {
-    const created = await createRsvp(null, { event_id: EA, status: 'going' }, asB);
+    const created = await createRsvp(null, { event_id: EA, status: 'accepted' }, asB);
 
-    assert.deepEqual(created, { id: RB, user_id: B, event_id: EA, status: 'going' });
+    assert.deepEqual(created, { id: RB, user_id: B, event_id: EA, status: 'accepted' });
     assert.doesNotMatch(mutations()[0].query, /user_id:/);
-    assert.deepEqual(mutations()[0].variables, { event_id: EA, status: 'going' });
+    assert.deepEqual(mutations()[0].variables, { event_id: EA, status: 'accepted' });
     assert.ok(hasura.headers.every((h) => h.authorization === `Bearer ${tokenOf(B)}`));
   });
 
   test('createRsvp ignores a user_id that reaches the resolver (AC3)', async () => {
     // A variable, not an object literal, so the stray user_id compiles; GraphQL validation
     // rejects it before a resolver ever sees it.
-    const args = { user_id: A, event_id: EA, status: 'going' };
+    const args = { user_id: A, event_id: EA, status: 'accepted' };
     await createRsvp(null, args, asB);
 
     assert.ok(!('user_id' in mutations()[0].variables!));
+  });
+
+  test('createRsvp and updateRsvp send each allowed answer to Hasura', async () => {
+    for (const status of ['accepted', 'declined', 'maybe']) {
+      hasura.requests.length = 0;
+      await createRsvp(null, { event_id: EA, status }, asB);
+      await updateRsvp(null, { id: RB, status }, asB);
+      assert.deepEqual(
+        mutations().map((r) => r.variables?.status),
+        [status, status]
+      );
+    }
+  });
+
+  test('any other status gives BAD_USER_INPUT without calling Hasura', async () => {
+    const message = /^status must be one of: accepted, declined, maybe$/;
+    for (const status of ['pending', 'going', 'Accepted', ' accepted ', '']) {
+      await assert.rejects(
+        createRsvp(null, { event_id: EA, status }, asB),
+        withCode('BAD_USER_INPUT', message)
+      );
+      await assert.rejects(
+        updateRsvp(null, { id: RB, status }, asB),
+        withCode('BAD_USER_INPUT', message)
+      );
+    }
+    assert.equal(hasura.requests.length, 0);
+  });
+
+  test('the creator of an event cannot RSVP to it', async () => {
+    creator = A.toUpperCase();
+    await assert.rejects(
+      createRsvp(null, { event_id: EA, status: 'accepted' }, asA),
+      withCode('BAD_USER_INPUT', /host/)
+    );
+    assert.equal(mutations().length, 0);
+  });
+
+  test('a second RSVP to the same event gives CONFLICT', async () => {
+    insertFailure = hasuraError(
+      'constraint-violation',
+      'Uniqueness violation. duplicate key value violates unique constraint "rsvps_event_id_user_id_key"'
+    );
+    await assert.rejects(
+      createRsvp(null, { event_id: EA, status: 'maybe' }, asB),
+      withCode('CONFLICT')
+    );
   });
 
   test('the attendee can update and delete their RSVP (AC5)', async () => {
@@ -91,10 +143,10 @@ describe('RSVP resolvers', () => {
   });
 
   test('unknown ids give NOT_FOUND and nothing is written (AC11)', async () => {
-    eventExists = false;
+    creator = null;
     attendee = null;
     await assert.rejects(
-      createRsvp(null, { event_id: UNKNOWN, status: 'going' }, asA),
+      createRsvp(null, { event_id: UNKNOWN, status: 'accepted' }, asA),
       withCode('NOT_FOUND', /Event not found/)
     );
     await assert.rejects(
@@ -113,7 +165,7 @@ describe('RSVP resolvers', () => {
 
   test('malformed ids give BAD_USER_INPUT without calling Hasura (AC11)', async () => {
     await assert.rejects(
-      createRsvp(null, { event_id: 'abc', status: 'going' }, asA),
+      createRsvp(null, { event_id: 'abc', status: 'accepted' }, asA),
       withCode('BAD_USER_INPUT', /event_id/)
     );
     await assert.rejects(
@@ -127,7 +179,7 @@ describe('RSVP resolvers', () => {
   test('no or invalid token gives UNAUTHENTICATED without calling Hasura (AC13)', async () => {
     for (const context of [{}, { user: { sub: 'qa' } }]) {
       await assert.rejects(
-        createRsvp(null, { event_id: EA, status: 'going' }, context),
+        createRsvp(null, { event_id: EA, status: 'accepted' }, context),
         withCode('UNAUTHENTICATED')
       );
       await assert.rejects(
@@ -177,7 +229,7 @@ describe('RSVP resolvers', () => {
 
   test("every query and mutation forwards the caller's JWT and no admin secret", async () => {
     await rsvps(null, {}, asB);
-    await createRsvp(null, { event_id: EA, status: 'going' }, asB);
+    await createRsvp(null, { event_id: EA, status: 'accepted' }, asB);
     await updateRsvp(null, { id: RB, status: 'maybe' }, asB);
     await deleteRsvp(null, { id: RB }, asB);
 
