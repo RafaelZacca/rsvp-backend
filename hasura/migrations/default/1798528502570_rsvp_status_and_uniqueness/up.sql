@@ -2,8 +2,13 @@
 -- the two constraints. Hasura runs the whole file in one transaction, so if any statement fails,
 -- nothing changes.
 
--- 1. Normalise statuses. Anything outside the four known values becomes 'pending'.
-UPDATE public.rsvps SET status = lower(btrim(status, E' \t\r\n'));
+-- 1. Normalise statuses. Anything outside the four known values becomes 'pending'. The trim list is
+-- every Unicode whitespace character, then the zero-width ones: U+200B to U+200D, U+2060, U+FEFF.
+-- It is spelled out because [[:space:]] depends on the locale and misses the non-breaking space.
+UPDATE public.rsvps SET status = lower(btrim(status,
+    E'\t\n\u000B\f\r \u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A'
+    '\u2028\u2029\u202F\u205F\u3000'
+    '\u200B\u200C\u200D\u2060\uFEFF'));
 UPDATE public.rsvps SET status = 'pending'
     WHERE status NOT IN ('pending', 'accepted', 'declined', 'maybe');
 
