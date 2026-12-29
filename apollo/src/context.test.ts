@@ -2,6 +2,7 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import jwt from 'jsonwebtoken';
 import { buildContext } from './context';
+import { createSignInState } from './signInState';
 
 const SECRET = 'test-jwt-secret';
 const claims = { sub: 'user-1', 'https://hasura.io/jwt/claims': { 'x-hasura-user-id': 'user-1' } };
@@ -45,5 +46,20 @@ describe('GraphQL context', { timeout: 5000 }, () => {
   test('an expired token gives an empty context', () => {
     const expired = jwt.sign({ ...claims, exp: Math.floor(Date.now() / 1000) - 60 }, SECRET);
     assert.deepEqual(buildContext(request(`Bearer ${expired}`)), {});
+  });
+
+  test('a sign-in state gives an empty context', () => {
+    assert.deepEqual(buildContext(request(`Bearer ${createSignInState().state}`)), {});
+  });
+
+  test("a token with the state's audience among others gives an empty context", () => {
+    const audience = ['another-audience', 'google-sign-in-state'];
+    const token = jwt.sign(claims, SECRET, { audience });
+    assert.deepEqual(buildContext(request(`Bearer ${token}`)), {});
+  });
+
+  test('an access token with another audience still gives the claims', () => {
+    const token = jwt.sign(claims, SECRET, { audience: 'another-audience' });
+    assert.equal((buildContext(request(`Bearer ${token}`)).user as jwt.JwtPayload).sub, 'user-1');
   });
 });

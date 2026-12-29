@@ -6,7 +6,7 @@ A GraphQL backend built with:
 - 🚀 Apollo Server (TypeScript)
 - 🧠 Hasura (instant GraphQL engine on PostgreSQL)
 - 🐘 PostgreSQL (relational database)
-- 🔐 Microsoft OAuth for authentication
+- 🔐 Google OAuth for authentication
 - 📦 Docker for local infrastructure
 
 ## 📁 Project Structure
@@ -45,7 +45,7 @@ cd rsvp-backend
 cp .env.example .env
 ```
 
-The defaults are for local development only and work as they are. The Microsoft OAuth values are only needed for the `/auth/microsoft` login flow (see below).
+The defaults are for local development only and work as they are. The Google OAuth values are only needed for the `/auth/google` login flow (see below).
 
 ### 3. Start the whole stack
 
@@ -126,17 +126,46 @@ Every pull request into `main` and every push to `main` runs the [CI workflow](.
 
 On a pull request, the workflow also checks out the base branch, measures its coverage with the same command, and fails if line, branch or function coverage drops by more than 0.1 percentage points ([`.github/scripts/coverage-compare.js`](.github/scripts/coverage-compare.js)). On `main` it only prints the numbers. Node reports coverage only for files the tests load, so a new file that no test imports does not lower the numbers: give it a test that imports it.
 
-## 🔐 Microsoft OAuth Flow
+## 🔐 Google OAuth Flow
 
-1. User hits `/auth/microsoft` endpoint
-2. They are redirected to Microsoft login
-3. On success, the server:
-   - Fetches the user's profile from Microsoft Graph API
-   - Upserts the user in Hasura
-   - Signs a **JWT token** with the internal `user.id`
+1. The browser opens `/auth/google`
+2. The API sets a short-lived cookie and redirects to Google's sign-in page with a signed `state`
+3. Google redirects back to `/auth/google/callback`. The server:
+   - Checks that the `state` is valid and belongs to this browser, before calling Google
+   - Exchanges the authorization code and fetches the user's Google profile
+   - Finds the user by Google account id (`users.external_id`), or creates it on the first sign-in. Later sign-ins don't change the stored `username` or `email`
+   - Signs a **JWT token** with the internal `user.id`, valid for 1 hour
 4. JWT token is returned for frontend to use
 
-If a step fails, the callback answers with a JSON body `{ "error": "..." }` and logs the cause on the server: `400` when the authorization code is missing, invalid or expired, and `502` when Microsoft or Hasura fails or can't be reached (for example, Microsoft rejects the app's client secret or throttles the request) or the account can't be created.
+### Setup
+
+The stack starts with the placeholder values. To sign in for real, create an OAuth client of type "Web application" in the [Google Cloud console](https://console.cloud.google.com/apis/credentials), add `http://localhost:4000/auth/google/callback` as an authorized redirect URI, and set these in `.env` (or `apollo/.env` on the host):
+
+| Variable               | Value                                                        |
+|------------------------|--------------------------------------------------------------|
+| `GOOGLE_CLIENT_ID`     | The client's ID                                              |
+| `GOOGLE_CLIENT_SECRET` | The client's secret                                          |
+| `GOOGLE_REDIRECT_URI`  | The callback URL, exactly as authorized in the Google client |
+
+Start the sign-in on the same host name as `GOOGLE_REDIRECT_URI`. With the default, open `http://localhost:4000/auth/google`, not `http://127.0.0.1:4000/auth/google`: the cookie belongs to one host name, so the callback would not receive it.
+
+### State and browser binding
+
+A forged callback could sign someone into an account that isn't theirs (login CSRF). Two checks prevent it:
+
+- **The state** is a JWT signed by the API that expires after 10 minutes. It is signed with the same key as access tokens, but neither works as the other. The state has its own audience: the callback requires it, and Apollo refuses a token that has it. Hasura doesn't check the audience; it refuses a state because it carries no Hasura claims.
+- **The cookie** (`rsvp_sign_in`: `HttpOnly`, `SameSite=Lax`, 10 minutes, and `Secure` when the redirect URI is `https`) holds a random key, and the state holds that key's SHA-256 hash. The callback accepts a state only from the browser that has its key.
+
+Nothing is stored on the server. The callback clears the cookie once the state is accepted, so each sign-in gets one attempt, and starting a second sign-in in the same browser replaces the first.
+
+### Errors
+
+If a step fails, the callback answers with a JSON body `{ "error": "..." }` and logs the cause on the server:
+
+| Status | When |
+|--------|------|
+| `400`  | The state is missing, invalid, expired or from another browser; the sign-in was cancelled; or the authorization code is missing, invalid or expired |
+| `502`  | Google or Hasura fails or can't be reached (for example, Google rejects the client secret or throttles the request), the profile has no account id or no usable name, or the account can't be created |
 
 **Authorization header format for GraphQL requests:**
 
@@ -150,7 +179,7 @@ Mutations act as the signed-in user, identified by the `x-hasura-user-id` claim 
 
 - **Events** can be updated or deleted only by the user who created them.
 - **RSVPs** are always created for the caller (`createRsvp(event_id, status)` has no `user_id` argument), and can be updated or deleted only by that attendee. The event's creator cannot change other people's RSVPs.
-- **Accounts** can be updated (`username`, `email`) or deleted only by their owner. Users are created only through the Microsoft sign-in flow, so there is no `createUser` mutation, and `external_id` is set only by that flow.
+- **Accounts** can be updated (`username`, `email`) or deleted only by their owner. Users are created only through the Google sign-in flow, so there is no `createUser` mutation, and `external_id` is set only by that flow.
 - An event that still has RSVPs, or an account that still has events or RSVPs, cannot be deleted. Delete those first.
 
 Errors carry one of these codes in `extensions.code`:
@@ -173,7 +202,7 @@ Apollo checks these rules itself, and Hasura enforces them again. Every GraphQL 
 | `rsvps`  | Its own RSVPs, and the RSVPs on events it created          | Create RSVPs (`user_id` is set from the token); update the `status` of, and delete, only its own RSVPs |
 | `users`  | Only its own account (`id`, `username`, `email`, `external_id`) | Update `username` and `email`, and delete, only its own account; it cannot create accounts |
 
-- `users` has no password column: sign-in is Microsoft only, and a migration in `hasura/migrations/default/` dropped the old unused column.
+- `users` has no password column: sign-in is Google only, and a migration in `hasura/migrations/default/` dropped the old unused column.
 - Requests without a valid JWT get no data from Hasura: there is no anonymous role.
 - The admin secret is used only by the sign-in flow (`callHasuraAsAdmin` in `apollo/src/auth.ts`), which runs before the caller has a JWT and has to find or create the account.
 - Hasura verifies the tokens Apollo signs, so the `key` in `HASURA_GRAPHQL_JWT_SECRET` must equal `JWT_SECRET`. If they differ, sign-in still works but every GraphQL request answers `UNAUTHENTICATED`, and Apollo logs Hasura's `invalid-jwt` error.

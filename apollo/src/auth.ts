@@ -1,13 +1,17 @@
-import { Router } from 'express';
+import { CookieOptions, Request, Router } from 'express';
 import axios from 'axios';
 import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
 import { callHasuraAsAdmin } from './schema/hasura';
 import { HttpError, asyncHandler, errorHandler } from './http';
+import { SIGN_IN_TTL_SECONDS, createSignInState, isValidSignInState } from './signInState';
 
 dotenv.config();
 
 const router = Router();
+
+// A request to Google that takes longer counts as Google being unreachable.
+const GOOGLE_TIMEOUT_MS = 10000;
 
 // Signs up a new user. Not exposed in the GraphQL schema: only the OAuth callback below creates
 // accounts.
@@ -44,17 +48,63 @@ const createUser = async (args: {
   return data.insert_users_one;
 };
 
-router.get('/auth/microsoft', (req, res) => {
+// Holds the browser's half of the sign-in state (see signInState.ts) until Google redirects back.
+const SIGN_IN_COOKIE = 'rsvp_sign_in';
+
+const signInCookieOptions = (): CookieOptions => ({
+  httpOnly: true,
+  // Lax, not Strict: the callback is reached by a redirect from Google's site.
+  sameSite: 'lax',
+  secure: /^https:/i.test(process.env.GOOGLE_REDIRECT_URI!),
+  path: '/auth/google',
+});
+
+// The value of the sign-in cookie. Two cookies with that name are treated as none, since there is
+// no telling which one this API set.
+const readSignInCookie = (req: Request): string | undefined => {
+  const values = (req.headers.cookie ?? '')
+    .split(';')
+    .map((pair) => pair.trim())
+    .filter((pair) => pair.startsWith(`${SIGN_IN_COOKIE}=`))
+    .map((pair) => pair.slice(SIGN_IN_COOKIE.length + 1));
+  return values.length === 1 ? values[0] : undefined;
+};
+
+router.get('/auth/google', (req, res) => {
+  const { state, browserKey } = createSignInState();
   const params = new URLSearchParams({
-    client_id: process.env.MICROSOFT_CLIENT_ID!,
+    client_id: process.env.GOOGLE_CLIENT_ID!,
     response_type: 'code',
-    redirect_uri: process.env.MICROSOFT_REDIRECT_URI!,
-    response_mode: 'query',
-    scope: 'openid profile email User.Read',
+    redirect_uri: process.env.GOOGLE_REDIRECT_URI!,
+    scope: 'openid email profile',
+    state,
   });
 
-  res.redirect(`https://login.microsoftonline.com/common/oauth2/v2.0/authorize?${params}`);
+  res.cookie(SIGN_IN_COOKIE, browserKey, {
+    ...signInCookieOptions(),
+    maxAge: SIGN_IN_TTL_SECONDS * 1000,
+  });
+  res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params}`);
 });
+
+// A trimmed string, or '' for anything that isn't one.
+const clean = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+
+// Builds the account from Google's userinfo claims. Only `sub` is always there: Google may leave
+// out the names and the email.
+const accountFromProfile = (profile: Record<string, unknown>) => {
+  const external_id = clean(profile.sub);
+  const email = clean(profile.email);
+  const username =
+    [clean(profile.given_name), clean(profile.family_name)].filter(Boolean).join(' ') ||
+    clean(profile.name) ||
+    email.split('@')[0] ||
+    email;
+  // Logged, so the messages carry no personal data.
+  if (!external_id) throw new Error('the profile has no account id');
+  if (!username) throw new Error('the profile has no name or email');
+  return { external_id, username, email: email || null };
+};
 
 // Runs one step of the sign-in flow. If it fails, the client gets `status` and `message`, and
 // the cause is only logged (see errorHandler).
@@ -67,8 +117,17 @@ const step = async <T>(work: () => Promise<T>, status: number, message: string):
 };
 
 router.get(
-  '/auth/microsoft/callback',
+  '/auth/google/callback',
   asyncHandler(async (req, res) => {
+    if (!isValidSignInState(req.query.state, readSignInCookie(req))) {
+      throw new HttpError(400, 'Invalid or expired sign-in state');
+    }
+    // One attempt per cookie, whatever the outcome.
+    res.clearCookie(SIGN_IN_COOKIE, signInCookieOptions());
+
+    if (req.query.error !== undefined) {
+      throw new HttpError(400, 'Sign-in was not completed');
+    }
     const code = req.query.code;
     if (typeof code !== 'string' || !code) {
       throw new HttpError(400, 'Missing authorization code');
@@ -76,16 +135,17 @@ router.get(
 
     const tokenRes = await axios
       .post(
-        'https://login.microsoftonline.com/common/oauth2/v2.0/token',
+        'https://oauth2.googleapis.com/token',
         new URLSearchParams({
-          client_id: process.env.MICROSOFT_CLIENT_ID!,
-          client_secret: process.env.MICROSOFT_CLIENT_SECRET!,
-          redirect_uri: process.env.MICROSOFT_REDIRECT_URI!,
+          client_id: process.env.GOOGLE_CLIENT_ID!,
+          client_secret: process.env.GOOGLE_CLIENT_SECRET!,
+          redirect_uri: process.env.GOOGLE_REDIRECT_URI!,
           code,
           grant_type: 'authorization_code',
         }),
         {
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          timeout: GOOGLE_TIMEOUT_MS,
         }
       )
       .catch((err) => {
@@ -95,21 +155,20 @@ router.get(
         const response = axios.isAxiosError(err) ? err.response : undefined;
         throw response?.status === 400 || response?.data?.error === 'invalid_grant'
           ? new HttpError(400, 'Invalid or expired authorization code', err)
-          : new HttpError(502, 'Could not reach Microsoft sign-in', err);
+          : new HttpError(502, 'Could not reach Google sign-in', err);
       });
 
-    const accessToken = tokenRes.data.access_token;
-
-    const userRes = await step(
-      () =>
-        axios.get('https://graph.microsoft.com/v1.0/me', {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        }),
+    const account = await step(
+      async () => {
+        const userRes = await axios.get('https://openidconnect.googleapis.com/v1/userinfo', {
+          headers: { Authorization: `Bearer ${tokenRes.data.access_token}` },
+          timeout: GOOGLE_TIMEOUT_MS,
+        });
+        return accountFromProfile(userRes.data);
+      },
       502,
-      'Could not read the Microsoft profile'
+      'Could not read the Google profile'
     );
-
-    const msUser = userRes.data;
 
     // Sign-in runs before the caller has a JWT, so this flow is the only one that uses Hasura's
     // admin access.
@@ -125,7 +184,7 @@ router.get(
               }
             }
           `,
-          { external_id: msUser.id }
+          { external_id: account.external_id }
         ),
       502,
       'Could not look up the user account'
@@ -133,16 +192,7 @@ router.get(
     let user = userResult.users[0];
 
     if (!user) {
-      user = await step(
-        () =>
-          createUser({
-            username: msUser.displayName || msUser.userPrincipalName,
-            email: msUser.mail || msUser.userPrincipalName,
-            external_id: msUser.id,
-          }),
-        502,
-        'Could not create the user account'
-      );
+      user = await step(() => createUser(account), 502, 'Could not create the user account');
     }
 
     const customJwt = jwt.sign(
