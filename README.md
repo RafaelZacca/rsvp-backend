@@ -153,7 +153,7 @@ Start the sign-in on the same host name as `GOOGLE_REDIRECT_URI`. With the defau
 
 A forged callback could sign someone into an account that isn't theirs (login CSRF). Two checks prevent it:
 
-- **The state** is a JWT signed by the API that expires after 10 minutes. It has its own audience, so a state is never accepted as an access token, nor an access token as a state.
+- **The state** is a JWT signed by the API that expires after 10 minutes. It is signed with the same key as access tokens, but neither works as the other. The state has its own audience: the callback requires it, and Apollo refuses a token that has it. Hasura doesn't check the audience; it refuses a state because it carries no Hasura claims.
 - **The cookie** (`rsvp_sign_in`: `HttpOnly`, `SameSite=Lax`, 10 minutes, and `Secure` when the redirect URI is `https`) holds a random key, and the state holds that key's SHA-256 hash. The callback accepts a state only from the browser that has its key.
 
 Nothing is stored on the server. The callback clears the cookie once the state is accepted, so each sign-in gets one attempt, and starting a second sign-in in the same browser replaces the first.

@@ -1,8 +1,10 @@
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import jwt from 'jsonwebtoken';
 
-// Audience of a sign-in state. States and access tokens are signed with the same key, and this
-// keeps one from being used as the other.
+// Audience of a sign-in state. States and access tokens are signed with the same key: this is how
+// the callback refuses an access token sent as a state, and Apollo a state sent as an access token.
+// Hasura doesn't check it. It refuses a state because a state has no Hasura claims, so never add
+// them to one.
 const SIGN_IN_STATE_AUDIENCE = 'google-sign-in-state';
 
 // How long a sign-in may take on Google's side.
