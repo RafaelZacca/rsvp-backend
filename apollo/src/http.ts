@@ -1,14 +1,23 @@
 import { ErrorRequestHandler, NextFunction, Request, RequestHandler, Response } from 'express';
 
-// An error that carries the HTTP status and the message the client may see. `cause` is only
-// logged.
-export class HttpError extends Error {
+// An error whose message is safe to show. `cause` is only logged.
+export class RequestError extends Error {
   constructor(
-    readonly status: number,
     message: string,
     readonly cause?: unknown
   ) {
     super(message);
+  }
+}
+
+// A RequestError that is answered as JSON, with this HTTP status.
+export class HttpError extends RequestError {
+  constructor(
+    readonly status: number,
+    message: string,
+    cause?: unknown
+  ) {
+    super(message, cause);
   }
 }
 
@@ -23,17 +32,21 @@ export const asyncHandler =
   };
 
 const detail = (err: unknown): string => {
-  if (err instanceof HttpError && err.cause !== undefined) {
+  if (err instanceof RequestError && err.cause !== undefined) {
     return `${err.message}: ${detail(err.cause)}`;
   }
   // Only the message: error objects from HTTP clients carry request config, including secrets.
   return err instanceof Error ? err.message : String(err);
 };
 
+// The path is logged without the query, which can hold codes.
+export const logFailure = (req: Request, err: unknown) =>
+  console.error(`${req.method} ${req.path} failed: ${detail(err)}`);
+
 // Logs the failure and answers with JSON. Only an HttpError's own message reaches the client;
 // anything else is a generic 500.
 export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
-  console.error(`${req.method} ${req.path} failed: ${detail(err)}`);
+  logFailure(req, err);
   if (res.headersSent) return next(err);
 
   if (err instanceof HttpError) {

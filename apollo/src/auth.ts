@@ -1,10 +1,21 @@
-import { CookieOptions, Request, Router } from 'express';
+import {
+  CookieOptions,
+  ErrorRequestHandler,
+  Request,
+  RequestHandler,
+  Response,
+  Router,
+  json,
+} from 'express';
 import axios from 'axios';
 import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
 import { callHasuraAsAdmin } from './schema/hasura';
-import { HttpError, asyncHandler, errorHandler } from './http';
-import { SIGN_IN_TTL_SECONDS, createSignInState, isValidSignInState } from './signInState';
+import { getWebAppUrl } from './config';
+import { HttpError, RequestError, asyncHandler, errorHandler, logFailure } from './http';
+import { isCodeChallenge, isCodeVerifier, matchesChallenge } from './pkce';
+import { SignedInUser, createSignInCode, takeSignIn } from './signInCodes';
+import { SIGN_IN_TTL_SECONDS, createSignInState, readSignInState } from './signInState';
 
 dotenv.config();
 
@@ -71,7 +82,12 @@ const readSignInCookie = (req: Request): string | undefined => {
 };
 
 router.get('/auth/google', (req, res) => {
-  const { state, browserKey } = createSignInState();
+  const codeChallenge = req.query.code_challenge;
+  if (!isCodeChallenge(codeChallenge)) {
+    throw new HttpError(400, 'Missing or invalid code_challenge');
+  }
+
+  const { state, browserKey } = createSignInState(codeChallenge);
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID!,
     response_type: 'code',
@@ -106,31 +122,61 @@ const accountFromProfile = (profile: Record<string, unknown>) => {
   return { external_id, username, email: email || null };
 };
 
-// Runs one step of the sign-in flow. If it fails, the client gets `status` and `message`, and
-// the cause is only logged (see errorHandler).
-const step = async <T>(work: () => Promise<T>, status: number, message: string): Promise<T> => {
+// Why a sign-in failed, as the web app is told. Its values are part of the API (see README.md).
+type FailureReason = 'cancelled' | 'expired' | 'unavailable' | 'failed';
+
+// A failed sign-in. The web app gets only `reason`; the message and the cause are logged.
+class SignInError extends RequestError {
+  constructor(
+    readonly reason: FailureReason,
+    message: string,
+    cause?: unknown
+  ) {
+    super(message, cause);
+  }
+}
+
+// Runs one step of the sign-in flow that depends on Google or Hasura.
+const step = async <T>(work: () => Promise<T>, message: string): Promise<T> => {
   try {
     return await work();
   } catch (err) {
-    throw new HttpError(status, message, err);
+    throw new SignInError('unavailable', message, err);
   }
+};
+
+// Sends the browser back to the web app. The result goes in the fragment, which browsers don't send
+// to servers. Nothing here comes from the request, so there is no open redirect.
+const returnToWebApp = (res: Response, result: { code: string } | { error: FailureReason }) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  res.location(`${getWebAppUrl().url}/auth/callback#${new URLSearchParams(result)}`);
+  // Not res.redirect(), which would repeat the URL in the body.
+  res.status(302).end();
+};
+
+const returnFailure: ErrorRequestHandler = (err, req, res, next) => {
+  logFailure(req, err);
+  if (res.headersSent) return next(err);
+  returnToWebApp(res, { error: err instanceof SignInError ? err.reason : 'failed' });
 };
 
 router.get(
   '/auth/google/callback',
   asyncHandler(async (req, res) => {
-    if (!isValidSignInState(req.query.state, readSignInCookie(req))) {
-      throw new HttpError(400, 'Invalid or expired sign-in state');
+    const codeChallenge = readSignInState(req.query.state, readSignInCookie(req));
+    if (codeChallenge === undefined) {
+      throw new SignInError('expired', 'Invalid or expired sign-in state');
     }
     // One attempt per cookie, whatever the outcome.
     res.clearCookie(SIGN_IN_COOKIE, signInCookieOptions());
 
     if (req.query.error !== undefined) {
-      throw new HttpError(400, 'Sign-in was not completed');
+      const reason = req.query.error === 'access_denied' ? 'cancelled' : 'failed';
+      throw new SignInError(reason, 'Sign-in was not completed');
     }
     const code = req.query.code;
     if (typeof code !== 'string' || !code) {
-      throw new HttpError(400, 'Missing authorization code');
+      throw new SignInError('failed', 'Missing authorization code');
     }
 
     const tokenRes = await axios
@@ -154,27 +200,23 @@ router.get(
         // client secret, 429 throttling, 5xx, network) is a server-side or upstream failure.
         const response = axios.isAxiosError(err) ? err.response : undefined;
         throw response?.status === 400 || response?.data?.error === 'invalid_grant'
-          ? new HttpError(400, 'Invalid or expired authorization code', err)
-          : new HttpError(502, 'Could not reach Google sign-in', err);
+          ? new SignInError('expired', 'Invalid or expired authorization code', err)
+          : new SignInError('unavailable', 'Could not reach Google sign-in', err);
       });
 
-    const account = await step(
-      async () => {
-        const userRes = await axios.get('https://openidconnect.googleapis.com/v1/userinfo', {
-          headers: { Authorization: `Bearer ${tokenRes.data.access_token}` },
-          timeout: GOOGLE_TIMEOUT_MS,
-        });
-        return accountFromProfile(userRes.data);
-      },
-      502,
-      'Could not read the Google profile'
-    );
+    const account = await step(async () => {
+      const userRes = await axios.get('https://openidconnect.googleapis.com/v1/userinfo', {
+        headers: { Authorization: `Bearer ${tokenRes.data.access_token}` },
+        timeout: GOOGLE_TIMEOUT_MS,
+      });
+      return accountFromProfile(userRes.data);
+    }, 'Could not read the Google profile');
 
     // Sign-in runs before the caller has a JWT, so this flow is the only one that uses Hasura's
     // admin access.
     const userResult = await step(
       () =>
-        callHasuraAsAdmin<{ users: { id: string; email: string | null; username: string }[] }>(
+        callHasuraAsAdmin<{ users: SignedInUser[] }>(
           `
             query GetUserByExternalId($external_id: String!) {
               users(where: { external_id: { _eq: $external_id } }) {
@@ -186,32 +228,76 @@ router.get(
           `,
           { external_id: account.external_id }
         ),
-      502,
       'Could not look up the user account'
     );
     let user = userResult.users[0];
 
     if (!user) {
-      user = await step(() => createUser(account), 502, 'Could not create the user account');
+      user = await step(() => createUser(account), 'Could not create the user account');
     }
 
-    const customJwt = jwt.sign(
-      {
-        sub: user.id,
-        email: user.email || user.username,
-        'https://hasura.io/jwt/claims': {
-          'x-hasura-default-role': 'user',
-          'x-hasura-allowed-roles': ['user'],
-          'x-hasura-user-id': user.id,
-        },
-      },
-      process.env.JWT_SECRET!,
-      { expiresIn: '1h' }
-    );
-
-    res.json({ token: customJwt });
-  })
+    returnToWebApp(res, { code: createSignInCode({ user, codeChallenge }) });
+  }),
+  returnFailure
 );
+
+const createAccessToken = (user: SignedInUser) =>
+  jwt.sign(
+    {
+      sub: user.id,
+      email: user.email || user.username,
+      'https://hasura.io/jwt/claims': {
+        'x-hasura-default-role': 'user',
+        'x-hasura-allowed-roles': ['user'],
+        'x-hasura-user-id': user.id,
+      },
+    },
+    process.env.JWT_SECRET!,
+    { expiresIn: '1h' }
+  );
+
+// On every answer, errors included: only pages of the web app may read it. No cookies are involved,
+// so Access-Control-Allow-Credentials is left out.
+router.use('/auth/token', (req, res, next) => {
+  const { origin } = getWebAppUrl();
+  res.set('Cache-Control', 'no-store');
+  res.vary('Origin');
+  if (req.headers.origin === origin) res.set('Access-Control-Allow-Origin', origin);
+  next();
+});
+
+// The preflight that browsers send first, because the body is JSON.
+router.options('/auth/token', (_req, res) => {
+  res.set({
+    'Access-Control-Allow-Methods': 'POST',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  });
+  res.status(204).end();
+});
+
+const invalidExchange = (status: number, cause?: unknown) =>
+  new HttpError(status, 'Invalid sign-in code request', cause);
+
+const parseJson = json({ limit: '1kb' });
+
+const readExchangeBody: RequestHandler = (req, res, next) => {
+  if (!req.is('application/json')) return next(invalidExchange(415));
+  // The parser's messages quote the body, so only the kind of error is kept.
+  parseJson(req, res, (err) => next(err && invalidExchange(err.status, err.type)));
+};
+
+router.post('/auth/token', readExchangeBody, (req, res) => {
+  const { code, code_verifier: verifier } = req.body;
+  if (typeof code !== 'string' || !code) throw invalidExchange(400);
+
+  // Presenting a code spends it, even when the verifier turns out to be wrong or malformed.
+  const signIn = takeSignIn(code);
+  if (!isCodeVerifier(verifier)) throw invalidExchange(400);
+  if (!signIn || !matchesChallenge(verifier, signIn.codeChallenge)) {
+    throw new HttpError(400, 'Invalid or expired sign-in code');
+  }
+  res.json({ token: createAccessToken(signIn.user) });
+});
 
 router.use(errorHandler);
 

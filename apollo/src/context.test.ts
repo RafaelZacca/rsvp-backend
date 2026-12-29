@@ -49,7 +49,10 @@ describe('GraphQL context', { timeout: 5000 }, () => {
   });
 
   test('a sign-in state gives an empty context', () => {
-    assert.deepEqual(buildContext(request(`Bearer ${createSignInState().state}`)), {});
+    assert.deepEqual(
+      buildContext(request(`Bearer ${createSignInState('A'.repeat(43)).state}`)),
+      {}
+    );
   });
 
   test("a token with the state's audience among others gives an empty context", () => {
