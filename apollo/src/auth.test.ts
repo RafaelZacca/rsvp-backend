@@ -160,6 +160,8 @@ describe('Google OAuth routes', { timeout: 5000 }, () => {
     return jwt.verify(token, 'test-jwt-secret') as {
       sub: string;
       email?: string;
+      iat: number;
+      exp: number;
       'https://hasura.io/jwt/claims': Record<string, unknown>;
     };
   };
@@ -172,7 +174,7 @@ describe('Google OAuth routes', { timeout: 5000 }, () => {
     assert.doesNotMatch(hasura.requests[0].query, /password/);
   });
 
-  test("a returning user's token carries their stored email", async () => {
+  test("a returning user's token lasts 1 hour and carries their stored email and role", async () => {
     const claims = await signInExisting({
       id: 'u-1',
       email: 'r@example.com',
@@ -181,7 +183,12 @@ describe('Google OAuth routes', { timeout: 5000 }, () => {
 
     assert.equal(claims.sub, 'u-1');
     assert.equal(claims.email, 'r@example.com');
-    assert.equal(claims['https://hasura.io/jwt/claims']['x-hasura-user-id'], 'u-1');
+    assert.equal(claims.exp - claims.iat, 3600);
+    assert.deepEqual(claims['https://hasura.io/jwt/claims'], {
+      'x-hasura-default-role': 'user',
+      'x-hasura-allowed-roles': ['user'],
+      'x-hasura-user-id': 'u-1',
+    });
   });
 
   test('a returning user without an email gets their username as the email claim', async () => {
