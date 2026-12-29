@@ -495,7 +495,7 @@ describe('Google OAuth routes', { timeout: 5000 }, () => {
     ['a cancelled sign-in', '&error=access_denied', 'cancelled'],
     ['a repeated error', '&error=access_denied&error=access_denied', 'failed'],
     ['an error sent with a code', '&error=server_error&code=x', 'failed'],
-    ['an empty error', '&error=', 'failed'],
+    ['an empty error sent with a code', '&error=&code=x', 'failed'],
     ['no code', '', 'failed'],
     ['an empty code', '&code=', 'failed'],
     ['a repeated code', '&code=x&code=y', 'failed'],
@@ -645,7 +645,7 @@ describe('Google OAuth routes', { timeout: 5000 }, () => {
   ];
 
   for (const [name, data] of unusableProfiles) {
-    test(`a profile ${name} returns as unavailable and no account`, async () => {
+    test(`a profile ${name} returns as unavailable and creates no account`, async () => {
       mock.method(axios, 'post', async () => ({ data: { access_token: 'google-access-token' } }));
       mock.method(axios, 'get', async () => ({ data }));
 
