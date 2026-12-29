@@ -180,10 +180,10 @@ The migration that added these rules (`hasura/migrations/default/*_rsvp_status_a
 2. RSVPs that people made to their own events are deleted.
 3. Several RSVPs from one person to one event are merged into one. It keeps their answer if they agree (`pending` doesn't count as an answer) and becomes `pending` if they don't.
 
-Its down migration removes only the two database constraints. To keep a copy of the old rows, back up the table before starting this version. The backup needs Postgres running, but not Hasura, which applies the migration when it starts:
+Its down migration removes only the two database constraints. To keep a copy of the old rows, back up the table before starting this version. The backup needs Postgres running, but not Hasura, which applies the migration when it starts. The first command starts only Postgres, and does nothing if it is already running:
 
 ```bash
-docker compose up -d --wait postgres     # starts only Postgres; does nothing if it is already running
+docker compose up -d --wait postgres
 docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -t public.rsvps' > rsvps-backup.sql
 grep "database dump complete" rsvps-backup.sql
 ```
